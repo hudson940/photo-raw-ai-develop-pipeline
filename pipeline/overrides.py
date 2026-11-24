@@ -96,6 +96,10 @@ def add_override_args(parser: argparse.ArgumentParser) -> None:
                    help="brighten (+) or darken (-) only the background, in EV stops")
     g.add_argument("--exposure", dest="exposure_ev", type=float, metavar="EV",
                    help="global exposure in EV stops (+1 = 2x scene light); re-develops the RAW")
+    g.add_argument("--render-size", dest="render_size", metavar="high|print|medium|small|PX",
+                   help="render at this size to go faster: a quality preset (print = 3508px, "
+                        "medium = 2048px, small = 1200px long edge) or a pixel count; "
+                        "high = full resolution")
     g.add_argument("--shadows", type=float, metavar="-100..100",
                    help="lift (+) or crush (-) shadows globally")
     g.add_argument("--highlights", type=float, metavar="-100..100",
@@ -262,6 +266,13 @@ def overrides_from_args(args: argparse.Namespace) -> dict | None:
     develop: dict = {}
     if getattr(args, "exposure_ev", None) is not None:
         develop["exposure_ev"] = args.exposure_ev
+    if getattr(args, "render_size", None) is not None:
+        presets = {"high": 0, "full": 0, "print": 3508, "medium": 2048, "small": 1200}
+        val = str(args.render_size).lower()
+        try:
+            develop["render_edge"] = presets[val] if val in presets else max(0, int(val))
+        except ValueError:
+            raise SystemExit(f"--render-size must be high/print/medium/small or pixels, got {val!r}")
     if getattr(args, "shadows", None) is not None:
         develop["shadows"] = args.shadows
     if getattr(args, "highlights", None) is not None:

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useApp, fmtIds } from "../ctx.js";
 import { api } from "../api.js";
-import { SECTIONS, pkey, currentValue, buildOverrides, describeOverrides, fmtV } from "../redoParams.js";
+import { SECTIONS, pkey, currentValue, buildOverrides, describeOverrides, fmtV, withRenderEdge, RENDER_LABEL } from "../redoParams.js";
 import { ParamRow, RedoOptions, DEFAULT_OPTS, redoBody } from "./ParamControls.jsx";
 
 const STEPS = [...SECTIONS, { title: "Review", review: true }];
@@ -41,7 +41,7 @@ export default function Wizard() {
   const run = async () => {
     setBusy(true); setMsg("");
     try {
-      await api.post("/api/redo", redoBody(ids, overrides, opts));
+      await api.post("/api/redo", redoBody(ids, withRenderEdge(overrides, app.downloadPreset), opts));
       app.closeWizard(); app.setJobsOpen(true); app.refreshJobs();
     } catch (e) { setMsg("Error: " + e.message); }
     finally { setBusy(false); }
@@ -78,6 +78,7 @@ export default function Wizard() {
                 : <div className="muted" style={{ color: "var(--warn)" }}>None — re-renders with current params.</div>}
               <div className="sect" style={{ marginTop: 14 }}>Options</div>
               <RedoOptions opts={opts} setOpts={setOpts} />
+              <div className="hint">Renders at <b>{RENDER_LABEL[app.downloadPreset] || "full resolution"}</b> — set by the quality selector at the top (lower = faster).</div>
             </>
           ) : (
             <>

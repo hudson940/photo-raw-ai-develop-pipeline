@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useApp } from "../ctx.js";
 import { api } from "../api.js";
+import { renderEdge } from "../redoParams.js";
 
 export default function EraseEditor({ photo, imgRef, onClose }) {
   const app = useApp();
@@ -74,14 +75,14 @@ export default function EraseEditor({ photo, imgRef, onClose }) {
     if (!strokes.current.length) { alert("Paint over the parts to remove first."); return; }
     setBusy(true);
     try {
-      await api.post(`/api/photos/${photo.id}/erase`, { mask: exportMask(), method, prompt: prompt.trim(), protect_subject: protect });
+      await api.post(`/api/photos/${photo.id}/erase`, { mask: exportMask(), method, prompt: prompt.trim(), protect_subject: protect, render_edge: renderEdge(app.downloadPreset) });
       onClose(); app.setJobsOpen(true); app.refreshJobs();
     } catch (e) { alert("Erase failed: " + e.message); }
     finally { setBusy(false); }
   };
   const dropMask = async () => {
     if (!confirm("Delete this photo's saved erase mask and re-render?")) return;
-    await api.post(`/api/photos/${photo.id}/erase`, { clear: true });
+    await api.post(`/api/photos/${photo.id}/erase`, { clear: true, render_edge: renderEdge(app.downloadPreset) });
     onClose(); app.setJobsOpen(true); app.refreshJobs();
   };
 

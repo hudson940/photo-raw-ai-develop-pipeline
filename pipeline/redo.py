@@ -118,6 +118,8 @@ def _reproduce_command(photo_id: int, analysis: dict) -> str:
 
     dp = analysis.get("develop", {})
     parts.append(f"--exposure {_fmt(dp.get('exposure_ev', 0.0))}")
+    if dp.get("render_edge"):
+        parts.append(f"--render-size {int(dp['render_edge'])}")
     parts.append(f"--shadows {_fmt(dp.get('shadows', 0.0))}")
     parts.append(f"--highlights {_fmt(dp.get('highlights', 0.0))}")
 

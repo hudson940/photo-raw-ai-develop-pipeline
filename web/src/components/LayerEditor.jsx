@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useApp } from "../ctx.js";
 import { api, API } from "../api.js";
+import { renderEdge } from "../redoParams.js";
 
 const LAYERS = [
   ["backdrop", "Backdrop clean layer"],
@@ -148,7 +149,7 @@ export default function LayerEditor({ photo, imgRef, onClose }) {
     setBusy(true);
     try {
       await api.post(`/api/photos/${photo.id}/layer/${layer}`,
-        clear ? { clear: true } : { mask: maskRef.current.toDataURL("image/png") });
+        { ...(clear ? { clear: true } : { mask: maskRef.current.toDataURL("image/png") }), render_edge: renderEdge(app.downloadPreset) });
       onClose(); app.setJobsOpen(true); app.refreshJobs();
     } catch (e) { alert("Saving the layer failed: " + e.message); }
     finally { setBusy(false); }

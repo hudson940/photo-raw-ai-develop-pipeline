@@ -285,6 +285,10 @@ def normalize_overrides(raw: dict) -> dict | None:
             dv[k] = _clamp(din[k], -100, 100)
     if din.get("exposure_ev") is not None:
         dv["exposure_ev"] = _clamp(din["exposure_ev"], -5, 5)
+    if din.get("render_edge") is not None:
+        # long edge to render at (from the export quality); 0 = full resolution
+        edge = int(_clamp(din["render_edge"], 0, 20000))
+        dv["render_edge"] = edge if edge >= 256 else 0
     if din.get("rotation_deg") is not None:
         # straighten (fine) + 90° orientation, combined into one angle; normalize to -180..180
         deg = float(din["rotation_deg"]) % 360.0
@@ -1556,7 +1560,10 @@ class Handler(BaseHTTPRequestHandler):
         retouch_ov: dict = {"erase": erase}
         if saved := _saved_background_action(row):
             retouch_ov["background"] = saved
-        overrides = normalize_overrides({"retouch": retouch_ov})
+        ov_in: dict = {"retouch": retouch_ov}
+        if body.get("render_edge") is not None:          # render size from the export quality
+            ov_in["develop"] = {"render_edge": body["render_edge"]}
+        overrides = normalize_overrides(ov_in)
         if not body.get("render", True):
             return self._json({"ok": True, "erase": erase})
         job = submit_job([photo_id], overrides, from_raw=False, reanalyze=False,
@@ -1589,8 +1596,12 @@ class Handler(BaseHTTPRequestHandler):
             STORAGE.put(path)
         if not body.get("render", True):
             return self._json({"ok": True})
-        saved = _saved_background_action(row)
-        overrides = normalize_overrides({"retouch": {"background": saved}}) if saved else None
+        ov_in: dict = {}
+        if saved := _saved_background_action(row):
+            ov_in["retouch"] = {"background": saved}
+        if body.get("render_edge") is not None:          # render size from the export quality
+            ov_in["develop"] = {"render_edge": body["render_edge"]}
+        overrides = normalize_overrides(ov_in) if ov_in else None
         job = submit_job([photo_id], overrides, from_raw=False, reanalyze=False,
                          user=(user or {}).get("username"))
         self._json({"job": _job_public(job)}, 202)

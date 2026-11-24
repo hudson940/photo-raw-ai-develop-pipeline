@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../ctx.js";
 import { api, SHARE } from "../api.js";
-import { SECTIONS, pkey, currentValue, buildOverrides, describeOverrides, fmtV } from "../redoParams.js";
+import { SECTIONS, pkey, currentValue, buildOverrides, describeOverrides, fmtV, withRenderEdge, RENDER_LABEL } from "../redoParams.js";
 import { ParamRow, RedoOptions, DEFAULT_OPTS, redoBody } from "./ParamControls.jsx";
 
 // Right-hand panel of the photo editor: every redo option for the open photo, grouped in
@@ -64,7 +64,7 @@ export default function AdjustPanel({ photo, rendering }) {
     const actionPrm = flat.find((p) => pkey(p) === "background.action");
     ov.retouch.background = { action: valOf(actionPrm) || "auto", ...(ov.retouch.background || {}) };
     try {
-      await api.post("/api/redo", redoBody([photo.id], ov, opts));
+      await api.post("/api/redo", redoBody([photo.id], withRenderEdge(ov, app.downloadPreset), opts));
       setMsg("Queued — rendering…");
       app.refreshJobs();
     } catch (e) { setMsg("Error: " + e.message); }
@@ -131,7 +131,7 @@ export default function AdjustPanel({ photo, rendering }) {
             : <span className="muted">No changes — Render re-renders with the current settings.</span>}
         </div>
         <div className="row">
-          <span className="muted status">{rendering ? <><span className="live" /> rendering…</> : msg}</span>
+          <span className="muted status">{rendering ? <><span className="live" /> rendering…</> : msg || <span title="set by the quality selector in the top bar — lower renders faster">renders at {RENDER_LABEL[app.downloadPreset] || "full resolution"}</span>}</span>
           <span className="spacer" />
           {!SHARE && <button onClick={() => app.openWizard([photo.id])} title="open the step-by-step wizard">Wizard…</button>}
           <button className="primary" disabled={busy || rendering} onClick={render}>{busy ? "Queuing…" : "Render"}</button>

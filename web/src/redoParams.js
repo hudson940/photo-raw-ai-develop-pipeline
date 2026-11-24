@@ -131,3 +131,12 @@ export function fmtV(v) {
   if (v && typeof v === "object") return JSON.stringify(v);
   return v ?? "—";
 }
+
+// The export-quality selector also decides the render size: a lower quality is developed
+// at that long edge from the start (much faster). 0 = full resolution.
+export const RENDER_EDGE = { high: 0, print: 3508, medium: 2048, small: 1200 };
+export const RENDER_LABEL = { high: "full resolution", print: "Print · 3508 px", medium: "Medium · 2048 px", small: "Small · 1200 px" };
+export const renderEdge = (preset) => RENDER_EDGE[preset] ?? 0;
+export function withRenderEdge(ov, preset) {
+  return { ...ov, develop: { ...(ov.develop || {}), render_edge: renderEdge(preset) } };
+}

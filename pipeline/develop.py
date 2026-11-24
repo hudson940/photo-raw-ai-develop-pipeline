@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import cv2
 import numpy as np
 import tifffile
 from PIL import Image, ImageCms, ImageOps
@@ -230,15 +231,20 @@ def _crop_rotate(
     return img
 
 
-def _decode_raw(raw_path: Path) -> np.ndarray | None:
-    """RAW -> float32 gamma-encoded sRGB in [0,1], upright. None -> use darktable."""
+def _decode_raw(raw_path: Path, max_edge: int = 0) -> np.ndarray | None:
+    """RAW -> float32 gamma-encoded sRGB in [0,1], upright. None -> use darktable.
+    max_edge > 0: the render only needs that long edge, so when half the sensor size is
+    still enough LibRaw demosaics at half size (about twice as fast, and 4x fewer pixels)."""
     try:
         import rawpy
     except ImportError:
         return None
     try:
         with rawpy.imread(str(raw_path)) as raw:
+            sizes = raw.sizes
+            half = bool(max_edge) and max(sizes.width, sizes.height) >= 2 * max_edge
             rgb = raw.postprocess(
+                half_size=half,
                 use_camera_wb=True,
                 output_bps=16,
                 # Enable LibRaw's exposure normalization (stretch so the brightest
@@ -280,13 +286,30 @@ def develop(raw_path: Path, analysis_json: str, output_dir: Path) -> Path:
     analysis = json.loads(analysis_json)
     dp = analysis["develop"]
 
+    # Render size: a lower export quality (develop.render_edge = the long edge it needs, 0 =
+    # full resolution) is developed at that size from the start, so develop, retouch and
+    # export all work on fewer pixels. The crop is applied later, so the full frame is
+    # sized such that the CROPPED result reaches the requested edge.
+    crop = dp.get("crop", {}) or {}
+    render_edge = int(dp.get("render_edge") or 0)
+    frame_edge = 0
+    if render_edge > 0:
+        frac = max(0.05, max(float(crop.get("w", 1.0) or 1.0), float(crop.get("h", 1.0) or 1.0)))
+        frame_edge = int(round(render_edge / min(1.0, frac)))
+
     jpeg = is_jpeg(raw_path)
     if jpeg:
         img = _decode_jpeg(raw_path)
     else:
-        img = _decode_raw(raw_path)
+        img = _decode_raw(raw_path, frame_edge)
         if img is None:
             return _develop_with_darktable(raw_path, dp, output_dir)
+    if frame_edge and max(img.shape[:2]) > frame_edge:
+        h0, w0 = img.shape[:2]
+        s = frame_edge / max(h0, w0)
+        img = cv2.resize(img, (max(1, round(w0 * s)), max(1, round(h0 * s))), interpolation=cv2.INTER_AREA)
+        log.info("%s: rendering at %dpx long edge (was %dpx)", raw_path.name,
+                 max(img.shape[:2]), max(h0, w0))
 
     # White balance. The RAW is already decoded with the camera's accurate as-shot
     # balance (use_camera_wb=True). Only apply an extra correction when the analysis
@@ -334,7 +357,6 @@ def develop(raw_path: Path, analysis_json: str, output_dir: Path) -> Path:
     img_16 = (np.clip(img, 0, 1) * 65535).astype(np.uint16)
 
     # Crop and rotate
-    crop = dp.get("crop", {})
     img_16 = _crop_rotate(
         img_16,
         crop.get("x", 0.0), crop.get("y", 0.0),
