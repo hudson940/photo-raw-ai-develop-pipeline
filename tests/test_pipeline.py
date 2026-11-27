@@ -257,5 +257,15 @@ class OrtProvider(unittest.TestCase):       # 1.7
             CONFIG.__dict__["ort_provider"] = old
 
 
+class Cull(unittest.TestCase):              # 2.10
+    def test_bursts_by_time_and_hash(self):
+        from pipeline import cull
+        a, b = 0, (1 << 64) - 1                                   # identical vs completely different hashes
+        items = [{"id": 1, "t": 0, "hash": a}, {"id": 2, "t": 3, "hash": a},
+                 {"id": 3, "t": 4, "hash": b}, {"id": 4, "t": 100, "hash": a}]
+        self.assertEqual([[x["id"] for x in g] for g in cull.bursts(items, 10, 10)], [[1, 2]])
+        self.assertEqual(cull.hamming(a, b), 64)
+
+
 if __name__ == "__main__":
     unittest.main()
