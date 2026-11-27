@@ -113,6 +113,8 @@ class Config:
     # u2net (which grays out dark gowns etc.); it's slower (~15s/photo on CPU) but only runs
     # when a mask op is used. Override with PIPELINE_REMBG_MODEL=u2net for speed.
     rembg_model: str = os.environ.get("PIPELINE_REMBG_MODEL", "birefnet-general")
+    # matte model for the interactive editor's proxy renders (fast ~0.3 s); "" = same as final
+    rembg_model_preview: str = os.environ.get("PIPELINE_REMBG_MODEL_PREVIEW", "u2net_human_seg")
 
     # Skin-tone warmth bias (-1..1): +ve pushes skin more orange, -ve leaves it yellower. Applied
     # by skin_tone_correction on top of the per-type natural hue target. Defaults to 0 (natural,

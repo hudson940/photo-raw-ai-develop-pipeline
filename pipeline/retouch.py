@@ -60,7 +60,7 @@ _gender_net = None  # lazy singleton; cv2 DNN net for the gender model
 # Overall strength multiplier per requested intensity level
 _INTENSITY = {"subtle": 0.6, "natural": 1.0, "polished": 1.3}
 
-_rembg_session = None  # lazy singleton; loading the U²-Net weights takes seconds
+_rembg_sessions: dict = {}  # model name -> session (lazy; loading the weights takes seconds)
 
 
 class RetouchError(Exception):
@@ -368,7 +368,6 @@ def _solidify_alpha(alpha: np.ndarray) -> np.ndarray:
 
 def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
     """Subject (person) alpha matte from rembg, full-res float in [0, 1]."""
-    global _rembg_session
     try:
         h, w = img.shape[:2]
         scale = min(1.0, 1600 / max(h, w))
@@ -377,7 +376,8 @@ def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
         # the matte is the slowest step (~10-16 s on CPU) and is identical on every redo of
         # the same developed pixels, so cache the raw model output keyed by the model + a hash
         # of its exact input. A crop/rotation/exposure/erase change alters the pixels -> miss.
-        key = hashlib.sha1(CONFIG.rembg_model.encode() + small8.tobytes()).hexdigest()[:16]
+        model = (CONFIG.rembg_model_preview if _PROXY and CONFIG.rembg_model_preview else CONFIG.rembg_model)
+        key = hashlib.sha1(model.encode() + small8.tobytes()).hexdigest()[:16]
         cdir = CONFIG.root / "masks"
         tag = _MATTE_TAG or _LAYER_ID or "x"
         cfile = cdir / f"{tag}.{key}.matte.png"
@@ -394,9 +394,9 @@ def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
             except ImportError:
                 log.warning("rembg not installed — background/clothing ops skipped")
                 return None
-            if _rembg_session is None:
-                _rembg_session = new_session(CONFIG.rembg_model)
-            cut = remove(Image.fromarray(small8), session=_rembg_session)
+            if model not in _rembg_sessions:
+                _rembg_sessions[model] = new_session(model)
+            cut = remove(Image.fromarray(small8), session=_rembg_sessions[model])
             a8 = np.array(cut.split()[-1])
             try:
                 cdir.mkdir(parents=True, exist_ok=True)
