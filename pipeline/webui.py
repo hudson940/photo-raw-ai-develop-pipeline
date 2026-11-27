@@ -215,6 +215,10 @@ def normalize_overrides(raw: dict) -> dict | None:
         r["intensity"] = rin["intensity"]
     if rin.get("auto_levels") is not None:
         r["auto_levels"] = bool(rin["auto_levels"])
+    if rin.get("auto_meter") is not None:
+        r["auto_meter"] = bool(rin["auto_meter"])
+    if rin.get("gender") in ("female", "male", "unknown"):
+        r["gender"] = rin["gender"]
 
     cin = rin.get("clothing") or {}
     cl: dict = {}

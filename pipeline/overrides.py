@@ -149,6 +149,9 @@ def add_override_args(parser: argparse.ArgumentParser) -> None:
                    help="per-layer auto exposure: meter face-skin / subject / background each "
                         "toward a midtone target and correct through their masks (deterministic, "
                         "no AI). Fixes over/under-exposed skin without touching the rest of the frame")
+    g.add_argument("--auto-meter", dest="auto_meter", action=argparse.BooleanOptionalAction, default=None,
+                   help="deterministic per-photo exposure meter on the face (default on); "
+                        "--no-auto-meter leaves exposure exactly as analysed")
     g.add_argument("--skin-target", type=float, metavar="0..1",
                    help="target midtone luminance for face skin (implies --auto-levels; default 0.72)")
     g.add_argument("--subject-target", type=float, metavar="0..1",
@@ -240,6 +243,8 @@ def overrides_from_args(args: argparse.Namespace) -> dict | None:
             retouch["auto_levels"] = True
     if getattr(args, "auto_levels", None):
         retouch["auto_levels"] = True
+    if getattr(args, "auto_meter", None) is not None:
+        retouch["auto_meter"] = args.auto_meter
     if getattr(args, "intensity", None) is not None:
         retouch["intensity"] = args.intensity
     if getattr(args, "background", None) is not None:

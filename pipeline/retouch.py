@@ -1058,6 +1058,40 @@ def _expose_masked(img: np.ndarray, mask: np.ndarray, ev: float) -> np.ndarray:
     return np.clip(img * (1 - m) + boosted * m, 0, 1)
 
 
+def _auto_meter(img: np.ndarray, faces: list[Face], alpha: np.ndarray | None) -> float:
+    """Deterministic subject-exposure correction (EV) from the main face's skin core.
+
+    ev_needed = log2(target / median linear luminance of the face core); a gentle fraction of it
+    is applied (CONFIG.auto_meter_gain). A low-key detector (dark backdrop covering much of the
+    frame) lowers the target so moody studio shots are not lifted to a high-key look. Returns 0
+    when there is no face/matte or the photo is already close.
+    """
+    if not (CONFIG.auto_meter and faces and alpha is not None):
+        return 0.0
+    f = max(faces, key=lambda f: f.w)
+    h, w = img.shape[:2]
+    cx, cy = f.x + f.w / 2, f.y + f.h / 2
+    y1, y2 = max(0, int(cy - f.h * 0.18)), min(h, int(cy + f.h * 0.25))
+    x1, x2 = max(0, int(cx - f.w * 0.22)), min(w, int(cx + f.w * 0.22))
+    core = img[y1:y2, x1:x2]
+    if core.size == 0:
+        return 0.0
+    lin = np.power(np.clip(core, 0, 1), 2.2)
+    med = float(np.median(0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]))
+    bgm = alpha < 0.1
+    bg_frac = float(bgm.mean())
+    bg_lin = float(np.median(np.power(np.clip(img[bgm], 0, 1), 2.2).mean(axis=1))) if bgm.any() else 1.0
+    lowkey = bg_frac > 0.3 and bg_lin < 0.02
+    target = CONFIG.auto_meter_target_lowkey if lowkey else CONFIG.auto_meter_target
+    need = float(np.log2(target / max(med, 1e-3)))
+    ev = float(np.clip(CONFIG.auto_meter_gain * need, -0.5, 1.0))
+    if abs(ev) < 0.05:
+        return 0.0
+    log.info("auto-meter: face core %.3f lin -> %+.2f EV (needs %+.2f, target %.2f%s)",
+             med, ev, need, target, ", low-key" if lowkey else "")
+    return ev
+
+
 def _meter_region_ev(img: np.ndarray, mask: np.ndarray, target: float, max_ev: float) -> float:
     """Exposure correction (stops) that moves a region's median luminance toward `target`.
 
@@ -2420,7 +2454,10 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
     else:
         female_skin = _skin_mask(img, female_faces, alpha)
 
-    # exposure first (subject then background), so later ops work on corrected tones
+    # exposure first (subject then background), so later ops work on corrected tones.
+    # An explicit subject_exposure / auto-levels wins; otherwise meter the face (deterministic).
+    if abs(subject_ev) < 0.01 and not wants_auto and rp.get("auto_meter", True):
+        subject_ev = _auto_meter(img, faces, alpha)
     img = _expose_subject(img, alpha, subject_ev)
     img = _expose_background(img, alpha, background_ev)
     if wants_auto:

@@ -71,6 +71,13 @@ class Config:
     # long edge of the image sent to the vision model. Measured on qwen3-vl-8b: 1536 -> 1024 px
     # saves ~1.2 s/call with no change in the semantic fields; most of a call is the ~500 JSON tokens
     analysis_edge: int = int(os.environ.get("PIPELINE_ANALYSIS_EDGE", "1024"))
+    # deterministic per-photo exposure meter (no AI): lifts/lowers the subject so the face core
+    # sits at a sensible linear luminance. The VLM is told to leave subject_exposure at 0, so
+    # without this low-key shoots came out too dark. gain < 1 keeps it a gentle correction.
+    auto_meter: bool = os.environ.get("PIPELINE_AUTO_METER", "1") not in ("0", "false", "no")
+    auto_meter_target: float = float(os.environ.get("PIPELINE_AUTO_METER_TARGET", "0.20"))       # linear
+    auto_meter_target_lowkey: float = float(os.environ.get("PIPELINE_AUTO_METER_TARGET_LOWKEY", "0.16"))
+    auto_meter_gain: float = float(os.environ.get("PIPELINE_AUTO_METER_GAIN", "0.35"))
     proxy_long_edge: int = int(os.environ.get("PIPELINE_PROXY_LONG_EDGE", "2048"))
     # Big enough that a local reasoning model (Qwen3-VL etc.) can "think" and still answer.
     canary_max_tokens: int = int(os.environ.get("PIPELINE_CANARY_MAX_TOKENS", "1024"))

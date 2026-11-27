@@ -13,6 +13,7 @@ export const SECTIONS = [
     { g: "develop", k: "highlights", label: "Highlights", min: -100, max: 100, step: 1 },
     { g: "retouch", k: "subject_exposure", label: "Subject exposure (EV)", min: -2, max: 2, step: 0.1 },
     { g: "retouch", k: "background_exposure", label: "Background exposure (EV)", min: -2, max: 2, step: 0.1 },
+    { g: "retouch", k: "auto_meter", label: "Auto exposure (face meter)", type: "bool" },
     { g: "retouch", k: "intensity", label: "Retouch intensity", type: "select", options: ["subtle", "natural", "polished"] },
   ] },
   { id: "auto", title: "Auto levels", icon: "◐", hint: "Meters face skin / subject / background toward a midtone target and corrects each through its mask. 0 turns a layer off.", params: [
@@ -26,6 +27,7 @@ export const SECTIONS = [
     { g: "retouch", k: "remove_blemishes", label: "Remove blemishes", type: "bool" },
     { g: "retouch", k: "skin_tone_correction", label: "Tone correction", min: 0, max: 1, step: 0.05 },
     { g: "retouch", k: "skin_type", label: "Skin type", type: "select", options: SKIN_TYPES },
+    { g: "retouch", k: "gender", label: "Gender (retouch scope)", type: "select", options: ["female", "male", "unknown"] },
     { g: "retouch", k: "skin_warmth", label: "Warmth (yellow↔orange)", min: -1, max: 1, step: 0.05 },
     { g: "retouch", k: "skin_saturation", label: "Richness", min: 0.5, max: 1.8, step: 0.05 },
     { g: "retouch", k: "skin_luminance", label: "Skin luminance", min: 0, max: 1, step: 0.05 },
@@ -75,7 +77,7 @@ export const pkey = (prm) => `${prm.g}.${prm.k}`;
 export function currentValue(prm, detail, defs) {
   const r = detail ? detail.retouch || {} : defs || {};
   switch (prm.g) {
-    case "retouch": return r[prm.k];
+    case "retouch": return prm.k === "auto_meter" ? r.auto_meter !== false : r[prm.k];
     case "clothing": return (r.clothing || {})[prm.k];
     case "background": {
       const v = (r.background || {})[prm.k];
