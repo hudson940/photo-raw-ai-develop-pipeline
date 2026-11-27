@@ -92,8 +92,9 @@ class Config:
     # MIGraphX build), so "cpu" is the only working value today; torch+ROCm itself works on the GPU.
     ort_provider: str = os.environ.get("PIPELINE_ORT_PROVIDER", "cpu")
     # refine the (<=1600px) matte against the full-resolution image with a guided filter so its
-    # edges (hair, fabric) follow real image edges instead of a bilinear upsample. 0 = off.
-    matte_guided_radius: int = int(os.environ.get("PIPELINE_MATTE_GUIDED_RADIUS", "0"))
+    # edges (hair, fabric) follow real image edges instead of a bilinear upsample. 0 = off. On by
+    # default (6) as the plan asks: +0.3 s at 26 MP, mean matte change 0.0004 on a low-key frame.
+    matte_guided_radius: int = int(os.environ.get("PIPELINE_MATTE_GUIDED_RADIUS", "6"))
     matte_guided_eps: float = float(os.environ.get("PIPELINE_MATTE_GUIDED_EPS", "1e-3"))
     proxy_long_edge: int = int(os.environ.get("PIPELINE_PROXY_LONG_EDGE", "2048"))
     # Big enough that a local reasoning model (Qwen3-VL etc.) can "think" and still answer.

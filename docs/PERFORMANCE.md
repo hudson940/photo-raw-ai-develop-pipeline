@@ -15,7 +15,7 @@ All numbers measured on the workstation (RX 7800 XT, 12 cores, LM Studio local m
 * Proxy: `previews/<stem>.proxy.jpg` 2048 px at ingest (1.1); `POST /api/photos/<id>/proxy` (1.4); `data/previews/<id>.edit.jpg`, never published.
 * 1.5 prepare/apply split: `_prepare` (load, erase, faces, matte, gender, skin masks) is cached in process for small renders, `_retouch` applies the per-change ops. Output pixel-identical to before; repeat proxy render 0.68 s -> 0.51 s (the heavy parts were already mostly cached on disk, so the gain is modest).
 * GPU (1.7): onnxruntime 1.27 here has only CPU(+Azure) providers - no ROCm/MIGraphX build; torch 2.10+rocm6.3 does see the 7800 XT; OpenCV has no OpenCL. Matte stays on CPU; `PIPELINE_ORT_PROVIDER` is configurable and falls back to CPU.
-* 1.3 guided-filter matte upsample: `PIPELINE_MATTE_GUIDED_RADIUS` (off). +0.3 s at 26 MP, no visible gain on a low-key frame.
+* 1.3 guided-filter matte upsample: `PIPELINE_MATTE_GUIDED_RADIUS` (default 6, 0 = off). +0.3 s at 26 MP; on a low-key frame the matte changes by only 0.0004 on average, so no visible difference there; it matters more on hair/fabric edges against lighter backdrops.
 
 ## Models (eval: `python -m pipeline.eval_models`)
 * A call is ~500 output tokens (~85 tok/s): image size only moves ~1 s, reasoning effort and prompt order made no difference on the instruct model. Default analysis image is now 1024 px (`PIPELINE_ANALYSIS_EDGE`): p50 8.4 s -> 6.9 s.
