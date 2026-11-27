@@ -47,6 +47,9 @@ def add_override_args(parser: argparse.ArgumentParser) -> None:
                    choices=["auto", "fair", "light", "medium", "olive", "tan", "brown", "deep"],
                    help="skin tone to target for tone correction (auto = measure it); "
                         "picks the right healthy color per skin type. Implies a default --skintone")
+    g.add_argument("--gender", choices=["auto", "female", "male"],
+                   help="subject gender for the women-only ops (lips, cheek blush). auto = the "
+                        "vision model's call, else a classifier (unreliable on dark low-key faces)")
     g.add_argument("--skin-warmth", dest="skin_warmth", type=float, metavar="-1..1",
                    help="bias skin tone toward orange (+) or yellow (-); raise if skin looks too "
                         "yellow. Implies a default --skintone")
@@ -181,6 +184,8 @@ def overrides_from_args(args: argparse.Namespace) -> dict | None:
         retouch["skin_type"] = args.skin_type
         retouch["is_portrait"] = True
         retouch.setdefault("skin_tone_correction", 0.35)   # a type with no strength does nothing
+    if getattr(args, "gender", None) is not None:
+        retouch["gender"] = args.gender
     if getattr(args, "skin_warmth", None) is not None:
         retouch["skin_warmth"] = args.skin_warmth
         retouch["is_portrait"] = True

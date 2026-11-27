@@ -151,6 +151,11 @@ class RetouchParams(BaseModel):
     skin_smoothing: float = Field(description="Skin smoothing strength 0.0-1.0 (frequency separation, preserves pores); keep <=0.5 for a natural look; 0 if not a portrait")
     remove_blemishes: bool = Field(description="Erase temporary blemishes — pimples, acne marks, skin tags, and stray hairs over skin — by cloning nearby skin; never removes moles or permanent identifying features")
     skin_tone_correction: float = Field(description="Even out blotchy/uneven skin tone and restore a healthy tone 0.0-1.0; 0.2-0.4 typical; 0 to leave tone untouched")
+    gender: Literal["female", "male", "unknown"] = Field(
+        default="unknown",
+        description="Apparent gender of the main (first-plane) subject: 'female', 'male', or "
+        "'unknown' if there is no person / you cannot tell. Gates the women-only retouch ops "
+        "(lip enhancement, cheek blush).")
     skin_type: Literal["auto", "fair", "light", "medium", "olive", "tan", "brown", "deep"] = Field(
         description="Subject's skin type/tone, so tone correction targets the RIGHT healthy color "
         "for that skin (fair skin should not be pushed orange; deep skin should stay a rich warm "
@@ -263,6 +268,7 @@ def _json_schema_hint() -> str:
     "skin_smoothing": 0.0,
     "remove_blemishes": false,
     "skin_tone_correction": 0.0,
+    "gender": "unknown",
     "skin_type": "auto",
     "reduce_dark_circles": 0.0,
     "reduce_dewlap": 0.0,
@@ -470,6 +476,13 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
             f"Response started with: {snippet!r}"
         ) from exc
 
+    # The preview is already upright (EXIF applied), so the model has no business turning the
+    # frame: small vision models hallucinate 90/180/-25 deg here and flip whole shoots. Keep
+    # only a gentle straighten; real rotations come from the crop tool.
+    rot = result.develop.rotation_deg
+    if abs(rot) > 10:
+        log.warning("%s: ignoring implausible AI rotation %.0f deg", preview_path.name, rot)
+        result.develop.rotation_deg = 0.0
     log.info(
         "Analyzed %s: portrait=%s confidence=%.2f — %s",
         preview_path.name,

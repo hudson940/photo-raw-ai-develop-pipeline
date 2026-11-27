@@ -48,7 +48,7 @@ _GENDER_MEAN = (78.4263377603, 87.7689143744, 114.895847746)
 # Only treat a foreground face as male (and skip the women-only ops — lips, cheek blush) when
 # the model is at least this confident; otherwise default to full retouch so the main subject
 # (usually a woman) is never under-retouched by a shaky call.
-_GENDER_MALE_MIN = 0.60
+_GENDER_MALE_MIN = 0.92
 # A detected face counts as foreground when its box overlaps the subject matte by at least this
 # fraction — cleanly separates the first-plane subject from background guests.
 _FOREGROUND_MATTE_MIN = 0.30
@@ -142,15 +142,19 @@ def _detect_faces(img: np.ndarray) -> list[Face]:
 
     h, w = img.shape[:2]
     img_u8 = (np.clip(img, 0, 1) * 255).astype(np.uint8)
+    # low-key frames (dark studio backdrop) hide faces from YuNet: pass 2 retries on a
+    # gamma-lifted copy with a lower score bar
+    lifted = (np.power(np.clip(img, 0, 1), 0.5) * 255).astype(np.uint8)
+    passes = [(img_u8, 0.7, t) for t in (1024, 640, 320)] + [(lifted, 0.5, t) for t in (1024, 640)]
 
-    for target in (1024, 640, 320):
+    for src, thr, target in passes:
         scale = min(1.0, target / max(h, w))
         bgr = cv2.cvtColor(
-            cv2.resize(img_u8, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA),
+            cv2.resize(src, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA),
             cv2.COLOR_RGB2BGR,
         )
         detector = cv2.FaceDetectorYN.create(str(_YUNET_PATH), "", (bgr.shape[1], bgr.shape[0]),
-                                             score_threshold=0.7)
+                                             score_threshold=thr)
         _, dets = detector.detect(bgr)
         if dets is None or len(dets) == 0:
             continue
@@ -278,7 +282,13 @@ def _skin_mask(img: np.ndarray, faces: list[Face],
         # areas — which drift from the exact face-core color — are still selected, not left as
         # uncorrected (green) holes. The face geometry keeps this from spilling off the face.
         dist = ((cr - cr_m) / (3.3 * cr_s)) ** 2 + ((cb - cb_m) / (3.3 * cb_s)) ** 2
-        color_gate = np.maximum(color_gate, np.clip(1.6 - dist, 0, 1))
+        # luminance floor: a black studio backdrop has neutral chroma that sits inside the
+        # loose colour gate of a dim face and got selected as "skin" (metering then read a
+        # false-dark median and over-lifted the face; ops painted a halo around the head).
+        # Skin is never far darker than the face core, so fade out pixels below ~30% of it.
+        y_core = float(np.median(ycrcb[y1:y2, x1:x2, 0])) + 1.0
+        lum_gate = np.clip((ycrcb[..., 0].astype(np.float32) - 0.30 * y_core) / (0.25 * y_core), 0, 1)
+        color_gate = np.maximum(color_gate, np.clip(1.6 - dist, 0, 1) * lum_gate)
 
     if not faces:
         return np.zeros((h, w), np.float32)
@@ -741,7 +751,10 @@ def _brighten_skin(img: np.ndarray, skin: np.ndarray, amount: float) -> np.ndarr
     headroom = np.clip((100.0 - L) / 100.0, 0, 1)       # don't push near-white skin to pure white
     # modest extra on reds only (heavy lightening washes out lip/cheek red — that's handled by
     # the lip enhancement instead), mostly an even skin brightening.
-    lift = skin * s * (7.0 + 3.0 * red_w) * headroom    # ~+3.5 base, up to ~+5 on reds at s=0.5
+    # near-black pixels are never skin (the mask can leak onto a black backdrop around the head
+    # on low-key shots; a flat +L there paints a grey halo) — fade the lift out below L~22
+    live = np.clip((L - 8.0) / 14.0, 0, 1)
+    lift = skin * s * (7.0 + 3.0 * red_w) * headroom * live   # ~+3.5 base, up to ~+5 on reds at s=0.5
     lab[..., 0] = np.clip(L + lift, 0, 100)
     return np.clip(cv2.cvtColor(lab, cv2.COLOR_Lab2RGB), 0, 1)
 
@@ -1011,7 +1024,13 @@ def _expose_masked(img: np.ndarray, mask: np.ndarray, ev: float) -> np.ndarray:
     boosted = img * gain
     if gain > 1.0:                      # ease the top end so highlights roll off, not clip
         boosted = np.where(boosted > 0.8, 0.8 + (boosted - 0.8) / gain, boosted)
-    m = np.clip(mask, 0, 1)[..., None]
+    m = np.clip(mask, 0, 1)
+    if gain > 1.0:
+        # a lift must not reach deep blacks: a soft matte spilling onto a black backdrop would
+        # otherwise turn it into a grey halo around the subject
+        lum = 0.299 * img[..., 0] + 0.587 * img[..., 1] + 0.114 * img[..., 2]
+        m = m * np.clip((lum - 0.03) / 0.09, 0, 1)
+    m = m[..., None]
     return np.clip(img * (1 - m) + boosted * m, 0, 1)
 
 
@@ -2345,8 +2364,11 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
         detected = len(faces)
         faces = _foreground_faces(faces, alpha, img.shape)
         bgr_u8 = (np.clip(img, 0, 1) * 255).astype(np.uint8)[..., ::-1]
+        # explicit operator/vision-model gender beats the classifier, which is unreliable on
+        # dark low-key faces (it flipped one woman between 0.00 and 1.00 male across a shoot)
+        forced = str(rp.get("gender") or "").strip().lower()
         for f in faces:
-            f.gender = _classify_gender(bgr_u8, f, img.shape[:2])
+            f.gender = forced if forced in ("female", "male") else _classify_gender(bgr_u8, f, img.shape[:2])
         female_faces = [f for f in faces if f.gender != "male"]
         log.info("faces: %d detected -> %d foreground [%s]", detected, len(faces),
                  ", ".join(f.gender for f in faces) or "none")

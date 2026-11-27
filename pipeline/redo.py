@@ -126,6 +126,8 @@ def _reproduce_command(photo_id: int, analysis: dict) -> str:
     parts.append("--no-hair" if rp.get("hair_texture", 0) == 0 else f"--hair {_fmt(rp.get('hair_texture', 0.5))}")
     parts.append("--blemishes" if rp.get("remove_blemishes") else "--no-blemishes")
 
+    if rp.get("gender") in ("female", "male"):
+        parts.append(f"--gender {rp['gender']}")
     if rp.get("skin_type", "auto") != "auto":
         parts.append(f"--skin-type {rp['skin_type']}")
     if abs(float(rp.get("skin_warmth", 0) or 0)) > 0.001:
