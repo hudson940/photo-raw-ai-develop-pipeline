@@ -50,5 +50,19 @@ Sandboxed proxy renders, QA `skin_p50` (median skin luminance of the finished fr
 The meter is much tighter than the hand-tuned preview-based lifts it replaces (the earlier correlation of ~0.1 was against *those* lifts, which turn out to be the noisier reference). Caveat: the metric measures the same quantity the meter targets, so it shows consistency, not taste. 6 frames end up slightly farther from 0.40 than with no lift (894, 897, 911, 913, 917, 954: bright faces being lowered or clamped); none is flagged "too dark". 5 frames are flagged for clipped skin (highlights) and deserve a look in the gallery.
 
 ## Not done / needs the owner
-* Paid-model comparison (3.6): not run - it needs a paid API key, which this work must not touch. The cascade, the monthly cap and the per-call log are ready (`PIPELINE_ESCALATION_*`); the local default would have escalated 0 of the 9 shoot representatives.
+* Paid-model comparison (3.6): see the next section. The cascade, the monthly cap and the per-call log are ready (`PIPELINE_ESCALATION_*`); the local default would have escalated 0 of the 9 shoot representatives.
 * Deploying this branch is the owner's decision.
+
+## Paid-model test (3.6): deepseek-chat vs local qwen3-vl-8b, 6 shoot frames (885, 891, 909, 913, 915, 926)
+Run with the owner's DeepSeek key via `eval_models --base-url https://api.deepseek.com/anthropic --api-key-env ...` (1024 px previews; the key was read from the environment, never printed). A known-content image canary (blue field, yellow square top-left, red circle) was described correctly first, so the endpoint does pass images now (an earlier note said it dropped them).
+
+| | deepseek-chat | qwen3-vl-8b (local) |
+|---|---|---|
+| valid JSON | 6/6 | 6/6 |
+| latency | **2.8 s** p50 | 6.9-10 s |
+| is_portrait / gender | 6/6 / 6/6 | 6/6 / 6/6 |
+| skin_type | "medium" on all 6 | olive x5, tan x1 |
+| exposure numbers | non-flat (+0.1..+0.3 EV, subject up to +0.5) | always 0.0 |
+| confidence | 0.75-0.85 | 0.90-0.95 |
+
+Reading: no semantic gain over the local 8B (same gender/portrait answers), but 2-3x faster. Its exposure numbers are not trustworthy: for #913, where the deterministic meter measures a *bright* face (lowered by 0.42 EV), it asks for +0.5 subject exposure - the wrong direction. That supports keeping numbers metered by code. A paid model is a reasonable speed option or a low-confidence escalation target (`PIPELINE_ESCALATION_MODEL` + `PIPELINE_ESCALATION_BASE_URL`), not needed for accuracy on this shoot. Sample is small (6 frames, one shoot); per-call cost was not measured.
