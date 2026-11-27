@@ -113,6 +113,37 @@ def _downscale(src: Path, dest: Path) -> None:
         img.convert("RGB").save(dest, "JPEG", quality=85)
 
 
+def proxy_path(raw_path: Path) -> Path:
+    return CONFIG.previews / f"{raw_path.stem}.proxy.jpg"
+
+
+def _write_proxy(src: Path, raw_path: Path) -> None:
+    """~2048 px sRGB proxy from an already extracted (and oriented) full-size JPEG."""
+    try:
+        dest = proxy_path(raw_path)
+        with Image.open(src) as img:
+            img = ImageOps.exif_transpose(img)
+            img.thumbnail((CONFIG.proxy_long_edge, CONFIG.proxy_long_edge), Image.LANCZOS)
+            tmp = dest.with_suffix(".tmp.jpg")
+            img.convert("RGB").save(tmp, "JPEG", quality=90)
+            tmp.replace(dest)
+        STORAGE.put(dest)
+    except Exception as exc:     # a missing proxy only costs speed, never a render
+        log.warning("could not write proxy for %s: %s", raw_path.name, exc)
+
+
+def ensure_proxy(raw_path: Path) -> Path | None:
+    """The photo's persistent proxy, building it (and the preview) when absent."""
+    dest = proxy_path(raw_path)
+    if dest.exists():
+        return dest
+    try:
+        make_preview(raw_path)
+    except Exception as exc:     # noqa: BLE001
+        log.warning("no proxy for %s: %s", raw_path.name, exc)
+    return dest if dest.exists() else None
+
+
 def make_preview(raw_path: Path) -> Path:
     """Produce previews/<stem>.jpg for the given RAW (or camera JPG) file."""
     dest = CONFIG.previews / f"{raw_path.stem}.jpg"
@@ -121,6 +152,7 @@ def make_preview(raw_path: Path) -> Path:
             _downscale(raw_path, dest)
         except Exception as exc:
             raise PreviewError(f"Could not read JPG {raw_path}: {exc}") from exc
+        _write_proxy(raw_path, raw_path)
         STORAGE.put(dest)
         return dest
     with tempfile.TemporaryDirectory(dir=CONFIG.previews) as tmp_dir:
@@ -134,6 +166,7 @@ def make_preview(raw_path: Path) -> Path:
                 if produce is _extract_with_exiftool:
                     _orient_like_raw(tmp_path, raw_path)
                 _downscale(tmp_path, dest)
+                _write_proxy(tmp_path, raw_path)
                 STORAGE.put(dest)
                 return dest
     raise PreviewError(f"Could not produce a preview for {raw_path}")
