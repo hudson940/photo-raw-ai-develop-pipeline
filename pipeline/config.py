@@ -78,6 +78,15 @@ class Config:
     auto_meter_target: float = float(os.environ.get("PIPELINE_AUTO_METER_TARGET", "0.20"))       # linear
     auto_meter_target_lowkey: float = float(os.environ.get("PIPELINE_AUTO_METER_TARGET_LOWKEY", "0.16"))
     auto_meter_gain: float = float(os.environ.get("PIPELINE_AUTO_METER_GAIN", "0.35"))
+    # model cascade: the fast model answers first; a doubtful answer (invalid, low confidence, or
+    # is_portrait with no face found) is re-asked of the escalation model. "" = cascade off.
+    # The escalation model can be a bigger local model, or a paid API via an Anthropic-compatible
+    # endpoint (ESCALATION_BASE_URL + the env var named by ESCALATION_API_KEY_ENV).
+    escalation_model: str = os.environ.get("PIPELINE_ESCALATION_MODEL", "")
+    escalation_base_url: str = os.environ.get("PIPELINE_ESCALATION_BASE_URL", "")
+    escalation_api_key_env: str = os.environ.get("PIPELINE_ESCALATION_API_KEY_ENV", "")
+    escalation_min_confidence: float = float(os.environ.get("PIPELINE_ESCALATION_MIN_CONFIDENCE", "0.6"))
+    escalation_monthly_cap: int = int(os.environ.get("PIPELINE_ESCALATION_MONTHLY_CAP", "200"))
     proxy_long_edge: int = int(os.environ.get("PIPELINE_PROXY_LONG_EDGE", "2048"))
     # Big enough that a local reasoning model (Qwen3-VL etc.) can "think" and still answer.
     canary_max_tokens: int = int(os.environ.get("PIPELINE_CANARY_MAX_TOKENS", "1024"))

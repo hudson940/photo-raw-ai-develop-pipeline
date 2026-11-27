@@ -191,5 +191,38 @@ class AnalysisRetry(unittest.TestCase):     # parser fix
         self.assertIsNotNone(res)
 
 
+class Cascade(unittest.TestCase):           # 2.5
+    def test_low_confidence_escalates_once_and_logs(self):
+        from PIL import Image
+        from pipeline import analysis as A
+        good = json.loads(A._json_schema_hint())
+        calls = []
+
+        def fake_with(path, client, model):
+            calls.append(model)
+            d = json.loads(json.dumps(good))
+            d["confidence"] = 0.3 if model == "fast" else 0.9
+            return A.PhotoAnalysis.model_validate(d)
+
+        orig, old = A._analyze_with, (CONFIG.model, CONFIG.escalation_model, CONFIG.root)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "a.jpg"
+            Image.new("RGB", (64, 64), (90, 90, 90)).save(p)
+            A._analyze_with = fake_with
+            CONFIG.__dict__.update(model="fast", escalation_model="big", root=Path(d))
+            try:
+                res = A.analyze_preview(p, object())
+                self.assertEqual(calls, ["fast", "big"])
+                self.assertAlmostEqual(res.confidence, 0.9)
+                self.assertEqual(A._escalations_this_month(), 1)
+                calls.clear()
+                CONFIG.__dict__["escalation_model"] = ""            # cascade off: fast answer stands
+                self.assertAlmostEqual(A.analyze_preview(p, object()).confidence, 0.3)
+                self.assertEqual(calls, ["fast"])
+            finally:
+                A._analyze_with = orig
+                CONFIG.__dict__.update(model=old[0], escalation_model=old[1], root=old[2])
+
+
 if __name__ == "__main__":
     unittest.main()

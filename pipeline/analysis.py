@@ -8,6 +8,8 @@ Field descriptions below double as the model's instructions for each value.
 import base64
 import io
 import json
+import os
+import time
 import logging
 import random
 from pathlib import Path
@@ -435,9 +437,8 @@ def _fit_edge(jpeg: bytes, edge: int) -> bytes:
     return buf.getvalue()
 
 
-def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = None) -> PhotoAnalysis:
-    """Run vision analysis on a preview JPEG. Raises on API or validation failure."""
-    client = client or anthropic.Anthropic()
+def _analyze_with(preview_path: Path, client: anthropic.Anthropic, model: str) -> PhotoAnalysis:
+    """One tier: run vision analysis on a preview JPEG with `model`. Raises on API or validation failure."""
 
     user_prompt = USER_PROMPT
     if CONFIG.analyze_skin_exposure:
@@ -459,7 +460,7 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
     result, last_err = None, ""
     for attempt in (1, 2):   # local models sometimes emit a malformed reply; one retry fixes most
         response = client.messages.create(
-            model=CONFIG.model,
+            model=model,
             max_tokens=16000,
             **_reasoning_kwargs(client),
             system=SYSTEM_PROMPT + "\n\nOutput ONLY valid JSON matching this exact schema (no markdown fences, no extra text):\n" + _json_schema_hint(),
@@ -489,7 +490,7 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
             break
         except ValueError as exc:
             snippet = raw.strip()[:200].replace("\n", " ")
-            last_err = (f"Model '{CONFIG.model}' did not return valid analysis JSON "
+            last_err = (f"Model '{model}' did not return valid analysis JSON "
                         f"(stop={response.stop_reason}, {str(exc).splitlines()[0][:160]}). Response started with: {snippet!r}")
             log.warning("%s: attempt %d: %s", preview_path.name, attempt, last_err)
     if result is None:
@@ -510,6 +511,81 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
         result.scene_description,
     )
     return result
+
+
+
+# ------------------------------------------------------------------ model cascade (2.5, 3.6)
+
+def _no_face_found(preview_path: Path) -> bool:
+    try:
+        from .retouch import _detect_faces
+        img = np.asarray(Image.open(preview_path).convert("RGB"), dtype=np.float32) / 255.0
+        return not _detect_faces(img)
+    except Exception:    # noqa: BLE001 - a failing check must not block the analysis
+        return False
+
+
+def _escalation_log() -> Path:
+    return CONFIG.root / "escalations.jsonl"
+
+
+def _escalations_this_month() -> int:
+    p, month = _escalation_log(), time.strftime("%Y-%m")
+    if not p.exists():
+        return 0
+    return sum(1 for line in p.read_text().splitlines() if f'"month": "{month}"' in line)
+
+
+def _escalation_client(default: anthropic.Anthropic) -> anthropic.Anthropic:
+    if not CONFIG.escalation_base_url:
+        return default
+    key = os.environ.get(CONFIG.escalation_api_key_env, "") if CONFIG.escalation_api_key_env else ""
+    return anthropic.Anthropic(base_url=CONFIG.escalation_base_url, api_key=key or "none")
+
+
+def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = None) -> PhotoAnalysis:
+    """Fast model first; escalate to CONFIG.escalation_model only when the answer is doubtful
+    (invalid JSON, low confidence, or is_portrait with no face found). Which tier answered is
+    logged and each escalation is appended to data/escalations.jsonl (monthly cap applies)."""
+    client = client or anthropic.Anthropic()
+    reason, first = None, None
+    try:
+        first = _analyze_with(preview_path, client, CONFIG.model)
+        if first.confidence < CONFIG.escalation_min_confidence:
+            reason = f"low confidence {first.confidence:.2f}"
+        elif first.retouch.is_portrait and _no_face_found(preview_path):
+            reason = "is_portrait but no face found"
+    except RuntimeError as exc:           # invalid JSON after the retry (refusals are RuntimeErrors too)
+        reason = f"invalid reply: {str(exc)[:80]}"
+        if not CONFIG.escalation_model:
+            raise
+    if reason is None or not CONFIG.escalation_model or CONFIG.escalation_model == CONFIG.model:
+        if first is not None:
+            log.info("%s: answered by %s", preview_path.name, CONFIG.model)
+        return first
+    if _escalations_this_month() >= CONFIG.escalation_monthly_cap:
+        log.warning("%s: escalation wanted (%s) but the monthly cap (%d) is reached",
+                    preview_path.name, reason, CONFIG.escalation_monthly_cap)
+        if first is None:
+            raise RuntimeError(f"fast model failed ({reason}) and the escalation cap is reached")
+        return first
+    t = time.time()
+    try:
+        second = _analyze_with(preview_path, _escalation_client(client), CONFIG.escalation_model)
+    except Exception as exc:     # noqa: BLE001 - keep the fast answer if the escalation tier fails
+        log.warning("%s: escalation to %s failed: %s", preview_path.name, CONFIG.escalation_model, exc)
+        if first is None:
+            raise
+        return first
+    try:
+        with open(_escalation_log(), "a") as fh:
+            fh.write(json.dumps({"month": time.strftime("%Y-%m"), "ts": time.time(), "photo": preview_path.name,
+                                 "from": CONFIG.model, "to": CONFIG.escalation_model, "reason": reason,
+                                 "s": round(time.time() - t, 1)}) + "\n")
+    except OSError:
+        pass
+    log.info("%s: escalated %s -> %s (%s)", preview_path.name, CONFIG.model, CONFIG.escalation_model, reason)
+    return second
 
 
 from . import timing as _timing  # noqa: E402
