@@ -91,6 +91,10 @@ class Config:
     # always the fallback. Measured here (1.7): only CPU is installed in onnxruntime 1.27 (no ROCm /
     # MIGraphX build), so "cpu" is the only working value today; torch+ROCm itself works on the GPU.
     ort_provider: str = os.environ.get("PIPELINE_ORT_PROVIDER", "cpu")
+    # refine the (<=1600px) matte against the full-resolution image with a guided filter so its
+    # edges (hair, fabric) follow real image edges instead of a bilinear upsample. 0 = off.
+    matte_guided_radius: int = int(os.environ.get("PIPELINE_MATTE_GUIDED_RADIUS", "0"))
+    matte_guided_eps: float = float(os.environ.get("PIPELINE_MATTE_GUIDED_EPS", "1e-3"))
     proxy_long_edge: int = int(os.environ.get("PIPELINE_PROXY_LONG_EDGE", "2048"))
     # Big enough that a local reasoning model (Qwen3-VL etc.) can "think" and still answer.
     canary_max_tokens: int = int(os.environ.get("PIPELINE_CANARY_MAX_TOKENS", "1024"))

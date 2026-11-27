@@ -390,6 +390,19 @@ def _ort_providers() -> list[str]:
     return out
 
 
+def _guided_filter(guide: np.ndarray, src: np.ndarray, radius: int, eps: float) -> np.ndarray:
+    """Edge-aware refinement (He et al., guided filter) of `src` using the gray `guide` (both
+    float32 in 0..1, same size). Box filters only, so it needs no opencv-contrib."""
+    k = (2 * radius + 1, 2 * radius + 1)
+    mean = lambda x: cv2.boxFilter(x, -1, k, borderType=cv2.BORDER_REPLICATE)
+    mg, ms = mean(guide), mean(src)
+    var_g = mean(guide * guide) - mg * mg
+    cov = mean(guide * src) - mg * ms
+    a = cov / (var_g + eps)
+    b = ms - a * mg
+    return np.clip(mean(a) * guide + mean(b), 0, 1)
+
+
 def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
     """Subject (person) alpha matte from rembg, full-res float in [0, 1]."""
     try:
@@ -431,6 +444,9 @@ def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
                 log.warning("could not cache matte: %s", exc)
         alpha = a8.astype(np.float32) / 255.0
         alpha = cv2.resize(alpha, (w, h), interpolation=cv2.INTER_LINEAR)
+        if CONFIG.matte_guided_radius > 0:
+            gray = cv2.cvtColor(np.clip(img, 0, 1).astype(np.float32), cv2.COLOR_RGB2GRAY)
+            alpha = _guided_filter(gray, alpha, CONFIG.matte_guided_radius, CONFIG.matte_guided_eps)
         alpha = _solidify_alpha(alpha)               # stop light clothing going transparent
         return np.clip(_feather(alpha, max(h, w) * 0.0015), 0, 1)
     except Exception as exc:
