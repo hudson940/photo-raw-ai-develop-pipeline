@@ -83,6 +83,29 @@ def _render_with_darktable(raw_path: Path, dest: Path) -> bool:
     return result.returncode == 0 and dest.exists()
 
 
+_FLIP_OPS = {3: Image.ROTATE_180, 5: Image.ROTATE_90, 6: Image.ROTATE_270}   # LibRaw flip codes
+
+
+def _orient_like_raw(img_path: Path, raw_path: Path) -> None:
+    """The embedded JPEG of a CR3 has no EXIF orientation (it lives in the RAW container), so
+    portrait-held frames came out sideways/upside-down and the AI "corrected" them. Apply the
+    same flip rawpy applies when developing, so the preview matches the developed orientation."""
+    try:
+        with Image.open(img_path) as im:
+            if im.getexif().get(0x0112, 1) not in (0, 1):
+                return                     # a real EXIF orientation is applied by _downscale
+        import rawpy
+        with rawpy.imread(str(raw_path)) as raw:
+            op = _FLIP_OPS.get(int(raw.sizes.flip))
+        if op is None:
+            return
+        with Image.open(img_path) as im:
+            rotated = im.transpose(op)
+        rotated.save(img_path, "JPEG", quality=92)
+    except Exception as exc:
+        log.warning("could not orient preview of %s: %s", raw_path.name, exc)
+
+
 def _downscale(src: Path, dest: Path) -> None:
     with Image.open(src) as img:
         img = ImageOps.exif_transpose(img)
@@ -108,6 +131,8 @@ def make_preview(raw_path: Path) -> Path:
             if produce is _render_with_rawpy:
                 log.info("No embedded preview in %s, decoding the RAW directly", raw_path.name)
             if produce(raw_path, tmp_path):
+                if produce is _extract_with_exiftool:
+                    _orient_like_raw(tmp_path, raw_path)
                 _downscale(tmp_path, dest)
                 STORAGE.put(dest)
                 return dest

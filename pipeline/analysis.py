@@ -476,9 +476,9 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
             f"Response started with: {snippet!r}"
         ) from exc
 
-    # The preview is already upright (EXIF applied), so the model has no business turning the
-    # frame: small vision models hallucinate 90/180/-25 deg here and flip whole shoots. Keep
-    # only a gentle straighten; real rotations come from the crop tool.
+    # The preview is upright (make_preview applies the RAW's flip), so the model should only
+    # ever straighten slightly. Anything bigger is a misjudgement and would flip the shot;
+    # real rotations come from the crop tool.
     rot = result.develop.rotation_deg
     if abs(rot) > 10:
         log.warning("%s: ignoring implausible AI rotation %.0f deg", preview_path.name, rot)
