@@ -224,5 +224,26 @@ class Cascade(unittest.TestCase):           # 2.5
                 CONFIG.__dict__.update(model=old[0], escalation_model=old[1], root=old[2])
 
 
+class PostRenderQA(unittest.TestCase):      # 2.9
+    def _scene(self, halo: float):
+        img, face, f = _studio(0.5, back=0.01)
+        alpha = cv2.GaussianBlur(face, (0, 0), 2)
+        ring = cv2.dilate(face, np.ones((25, 25), np.uint8)) - face
+        img[ring > 0] = 0.01 + halo
+        return img, alpha, face, f
+
+    def test_halo_flagged_clean_not(self):
+        for halo, expect in ((0.0, False), (0.12, True)):
+            img, alpha, face, f = self._scene(halo)
+            q = R._qa_metrics(img, alpha, face, [f], True)
+            self.assertEqual("halo around subject" in q["flags"], expect, q)
+
+    def test_clipped_skin_and_missing_face(self):
+        img, alpha, face, f = self._scene(0.0)
+        img[face > 0] = 1.0
+        self.assertIn("skin clipped", R._qa_metrics(img, alpha, face, [f], True)["flags"])
+        self.assertIn("no face found", R._qa_metrics(img, alpha, np.zeros_like(face), [], True)["flags"])
+
+
 if __name__ == "__main__":
     unittest.main()

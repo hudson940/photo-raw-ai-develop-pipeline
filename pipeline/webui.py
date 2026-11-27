@@ -570,7 +570,7 @@ def _list_photos(conn, owner: str | None = None) -> list[dict]:
     """List photos, optionally scoped to a single owner (editor multi-tenancy).
     owner=None means no filter (super admin / auth disabled)."""
     sql = ("SELECT id, filename, state, confidence, created_at, updated_at, preview_path,"
-           " analysis_json, analysis_source, owner, quality_json, selected, deliver, raw_removed FROM photos")
+           " analysis_json, analysis_source, qa_json, owner, quality_json, selected, deliver, raw_removed FROM photos")
     params: tuple = ()
     if owner is not None:
         sql += " WHERE owner = ?"
@@ -600,6 +600,7 @@ def _list_photos(conn, owner: str | None = None) -> list[dict]:
             "scene": (analysis.get("scene_description") or "")[:160],
             "has_analysis": bool(r["analysis_json"]),
             "analysis_source": r["analysis_source"],
+            "qa_flags": (json.loads(r["qa_json"]).get("flags") or []) if r["qa_json"] else [],
             "has_output": has_output,
             "output_mtime": int(STORAGE.mtime(out)) if has_output else 0,
             "has_preview": _resolve_artifact(r["preview_path"]) is not None,

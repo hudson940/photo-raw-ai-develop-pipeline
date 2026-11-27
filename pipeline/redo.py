@@ -33,7 +33,7 @@ from .overrides import (
     add_override_args, apply_overrides, background_overridden,
     develop_overridden, force_keep_background, overrides_from_args,
 )
-from .retouch import retouch
+from .retouch import last_qa, retouch
 
 log = logging.getLogger("redo")
 
@@ -328,6 +328,10 @@ def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
         tiff = develop(raw, analysis_json, CONFIG.work, use_cache=not args.from_raw)
 
     result = retouch(tiff, analysis_json, photo_id)
+    qa = last_qa()
+    qa_json = json.dumps(qa) if qa else None
+    if qa.get("flags"):
+        log.warning("#%d QA: needs review — %s", photo_id, ", ".join(qa["flags"]))
     if result == tiff:
         log.warning("#%d nothing to retouch with these settings — output is the developed TIFF", photo_id)
 
@@ -342,8 +346,8 @@ def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
         # is flagged 'default' so it shows as "not analysed" instead of looking finished
         source = "ai" if args.reanalyze else (None if row["analysis_json"] else "default")
         conn.execute("UPDATE photos SET analysis_json = ?, confidence = ?, state = 'done',"
-                     " analysis_source = COALESCE(?, analysis_source), updated_at = ? WHERE id = ?",
-                     (analysis_json, analysis.get("confidence"), source, time.time(), row["id"]))
+                     " analysis_source = COALESCE(?, analysis_source), qa_json = ?, updated_at = ? WHERE id = ?",
+                     (analysis_json, analysis.get("confidence"), source, qa_json, time.time(), row["id"]))
     return out_path
 
 

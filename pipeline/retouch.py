@@ -2313,6 +2313,54 @@ def _apply_background(img: np.ndarray, action: str, prompt: str,
 
 # -------------------------------------------------------------------- entry point
 
+_LAST_QA: dict = {}
+
+
+def _qa_metrics(img: np.ndarray, alpha: np.ndarray | None, skin: np.ndarray,
+                faces: list, is_portrait: bool) -> dict:
+    """Deterministic post-render checks on the finished frame (computed on a <=800px copy).
+    Returns {metrics..., "flags": [...]}; a photo with flags is shown as "needs review"."""
+    s = 800 / max(img.shape[:2])
+    small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else img
+    lum = (0.2126 * small[..., 0] + 0.7152 * small[..., 1] + 0.0722 * small[..., 2])
+    q: dict = {"faces": len(faces)}
+    flags: list[str] = []
+    if is_portrait and not faces:
+        flags.append("no face found")
+    if faces and skin.max() > 0.05:
+        sk = cv2.resize(skin, (lum.shape[1], lum.shape[0])) > 0.5
+        if sk.any():
+            sl = lum[sk]
+            q["skin_clip_pct"] = round(100 * float((sl > 0.97).mean()), 2)
+            q["skin_p05"], q["skin_p50"], q["skin_p95"] = (round(float(v), 3) for v in np.percentile(sl, [5, 50, 95]))
+            if q["skin_clip_pct"] > 2.0:
+                flags.append("skin clipped")
+            if q["skin_p50"] < 0.12:
+                flags.append("skin too dark")
+            elif q["skin_p50"] > 0.88:
+                flags.append("skin too bright")
+    if alpha is not None:
+        a = cv2.resize(alpha, (lum.shape[1], lum.shape[0]))
+        sub = a > 0.5
+        q["subject_clip_pct"] = round(100 * float((lum[sub] > 0.98).mean()), 2) if sub.any() else 0.0
+        far = cv2.erode((a < 0.02).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+        k = max(3, int(0.012 * max(lum.shape)))
+        ring = (cv2.dilate((a > 0.3).astype(np.uint8), np.ones((2 * k + 1, 2 * k + 1), np.uint8)) > 0) & (a < 0.05)
+        if far.any() and ring.sum() > 50:
+            # halo = how much brighter the thin ring just outside the subject is than the open
+            # backdrop (8-bit units); a grey glow around the head on a black backdrop shows here
+            q["halo"] = round(255 * (float(lum[ring].mean()) - float(lum[far].mean())), 1)
+            if q["halo"] > 4.0 and float(lum[far].mean()) < 0.15:
+                flags.append("halo around subject")
+    q["flags"] = flags
+    return q
+
+
+def last_qa() -> dict:
+    """QA metrics of the most recent retouch() (empty if it was skipped)."""
+    return dict(_LAST_QA)
+
+
 _PROXY = False                       # proxy (editor) render: no generative steps, separate matte cache
 _MATTE_TAG: str | None = None
 
@@ -2322,7 +2370,8 @@ def retouch(tiff_path: Path, analysis_json: str, photo_id: int | None = None,
     """Run Stages 5-6. Returns the retouched image path, or the input path
     unchanged when there is nothing to do. photo_id enables saving the automatic background
     layers and applying the operator's layer edits (see layer_path)."""
-    global _LAYER_ID, _ERASED, _PROXY, _MATTE_TAG
+    global _LAYER_ID, _ERASED, _PROXY, _MATTE_TAG, _LAST_QA
+    _LAST_QA = {}
     _PROXY, _MATTE_TAG = proxy, cache_tag
     _LAYER_ID = None if photo_id is None else str(photo_id)
     _ERASED = None
@@ -2507,6 +2556,8 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
     if wants_floor and alpha is not None:
         img = _reflective_floor(img, alpha, floor_look)
 
+    global _LAST_QA
+    _LAST_QA = _qa_metrics(img, alpha, skin, faces, bool(rp.get("is_portrait", False)))
     dest = Path(tiff_path).with_suffix(".retouched.tiff")
     _save_tiff(img, dest)
     log.info("Retouched %s -> %s (faces=%d, bg=%s)", tiff_path.name, dest.name,

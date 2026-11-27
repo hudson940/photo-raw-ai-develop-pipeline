@@ -198,6 +198,7 @@ _MIGRATIONS = {
     # who produced analysis_json: 'ai' (vision model), 'shoot' (inherited from a shoot
     # representative), 'default' (neutral placeholder, never analysed), 'override'
     "analysis_source": "ALTER TABLE photos ADD COLUMN analysis_source TEXT",
+    "qa_json": "ALTER TABLE photos ADD COLUMN qa_json TEXT",    # post-render QA metrics + flags
 }
 
 

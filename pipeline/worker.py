@@ -23,7 +23,7 @@ from .overrides import apply_overrides, background_overridden, force_keep_backgr
 from .preview import make_preview
 from . import timing
 from .quality import assess
-from .retouch import retouch
+from .retouch import last_qa, retouch
 
 log = logging.getLogger("worker")
 
@@ -55,7 +55,10 @@ def _stage_retouch(conn: sqlite3.Connection, photo_id: int, tiff_path: Path, ana
     """Run Stages 5-6: ComfyUI retouch. Returns the final image path."""
     try:
         final_path = retouch(tiff_path, analysis_json, photo_id)
-        db.set_state(conn, photo_id, "retouched")
+        qa = last_qa()
+        if qa.get("flags"):
+            log.warning("#%d QA: needs review — %s", photo_id, ", ".join(qa["flags"]))
+        db.set_state(conn, photo_id, "retouched", **({"qa_json": json.dumps(qa)} if qa else {}))
         log.info("#%d retouched ok", photo_id)
         return final_path
     except Exception as exc:
