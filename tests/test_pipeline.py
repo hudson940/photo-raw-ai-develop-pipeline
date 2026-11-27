@@ -1,0 +1,195 @@
+"""Offline tests on synthetic data (no models, no network). Run: python -m unittest discover -s tests -v"""
+import argparse
+import json
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from pipeline import retouch as R
+from pipeline import shoot, timing
+from pipeline.config import CONFIG
+from pipeline.overrides import add_override_args, apply_overrides, overrides_from_args
+
+
+def _face(cx, cy, w):
+    return R.Face(cx - w / 2, cy - w / 2, w, w, (cx + w * .2, cy - w * .1), (cx - w * .2, cy - w * .1),
+                  (cx + w * .15, cy + w * .25), (cx - w * .15, cy + w * .25))
+
+
+def _studio(face_val: float, size=400, back=0.01):
+    """Black backdrop with a skin-coloured 'face' ellipse; returns img, face-ellipse mask, face."""
+    img = np.full((size, size, 3), back, np.float32)
+    m = np.zeros((size, size), np.float32)
+    cv2.ellipse(m, (size // 2, size // 2), (60, 80), 0, 0, 360, 1.0, -1)
+    img[m > 0] = np.array([face_val, face_val * 0.72, face_val * 0.6], np.float32)
+    return img, m, _face(size // 2, size // 2, 120)
+
+
+class SkinHalo(unittest.TestCase):          # 3.4 regression: no grey halo on a black backdrop
+    def test_lift_does_not_leak_onto_black(self):
+        img, m, _ = _studio(0.45)
+        # a feathered skin mask, as the real one: reaches over the black pixels around the face
+        mask = cv2.GaussianBlur(cv2.dilate(m, np.ones((41, 41), np.uint8)), (0, 0), 12)
+        out = R._brighten_skin(img, mask, 0.8)
+        ring = (cv2.dilate(m, np.ones((41, 41), np.uint8)) > 0) & (m == 0)
+        self.assertLess(float((out - img)[ring].mean()), 0.01, "black backdrop must stay black")
+        self.assertGreater(float((out - img)[m > 0.9].mean()), 0.0, "the face itself still gets lifted")
+
+
+class AutoMeter(unittest.TestCase):         # 2.6
+    def setUp(self):
+        self.alpha = np.zeros((400, 400), np.float32)
+        cv2.ellipse(self.alpha, (200, 200), (70, 120), 0, 0, 360, 1.0, -1)
+
+    def test_dark_face_lifted_bright_face_lowered(self):
+        dark, _, f = _studio(0.12)
+        bright, _, _ = _studio(0.95)
+        self.assertGreater(R._auto_meter(dark, [f], self.alpha), 0.3)
+        self.assertLess(R._auto_meter(bright, [f], self.alpha), -0.1)
+
+    def test_clamped_and_disabled(self):
+        black, _, f = _studio(0.02)
+        self.assertLessEqual(R._auto_meter(black, [f], self.alpha), 1.0)
+        CONFIG.__dict__["auto_meter"] = False
+        try:
+            self.assertEqual(R._auto_meter(black, [f], self.alpha), 0.0)
+        finally:
+            CONFIG.__dict__["auto_meter"] = True
+
+    def test_no_face_no_correction(self):
+        img, _, _ = _studio(0.1)
+        self.assertEqual(R._auto_meter(img, [], self.alpha), 0.0)
+
+
+class GenderOverride(unittest.TestCase):    # 3.2
+    def test_cli_and_apply(self):
+        ap = argparse.ArgumentParser()
+        add_override_args(ap)
+        ov = overrides_from_args(ap.parse_args(["--gender", "female"]))
+        a = {"develop": {}, "retouch": {"gender": "male"}}
+        apply_overrides(a, ov)
+        self.assertEqual(a["retouch"]["gender"], "female")
+
+    def test_web_normalizer_accepts_gender_and_auto_meter(self):
+        from pipeline.webui import normalize_overrides
+        r = normalize_overrides({"retouch": {"gender": "female", "auto_meter": False}})["retouch"]
+        self.assertEqual((r["gender"], r["auto_meter"]), ("female", False))
+        self.assertNotIn("gender", (normalize_overrides({"retouch": {"gender": "robot"}}) or {}).get("retouch", {}))
+
+
+class FaceDetectionDark(unittest.TestCase):  # 3.3: the gamma-lifted pass is wired in
+    def test_detect_faces_has_lifted_pass_and_survives_blank_frames(self):
+        src = Path(R.__file__).read_text()
+        self.assertIn("lifted", src)
+        black = np.zeros((300, 300, 3), np.float32)
+        self.assertEqual(R._detect_faces(black), [])      # no crash, no false positive on nothing
+
+
+class MatteCache(unittest.TestCase):        # 1.2
+    def test_second_call_hits_cache_and_model_change_misses(self):
+        calls = []
+
+        class _Out:                                   # what rembg.remove returns (RGBA PIL image)
+            def __init__(self, im):
+                self.im = im
+
+            def split(self):
+                return self.im.split()
+
+        def fake_remove(pil, session=None):
+            calls.append(session)
+            from PIL import Image
+            a = Image.new("L", pil.size, 255)
+            return _Out(Image.merge("RGBA", (a, a, a, a)))
+
+        fake = types.SimpleNamespace(new_session=lambda name: name, remove=fake_remove)
+        old_root = CONFIG.root
+        sys.modules["rembg"] = fake
+        with tempfile.TemporaryDirectory() as d:
+            CONFIG.__dict__["root"] = Path(d)
+            R._rembg_sessions.clear()
+            try:
+                img = np.random.RandomState(0).rand(120, 90, 3).astype(np.float32)
+                R._subject_alpha(img)
+                R._subject_alpha(img)
+                self.assertEqual(len(calls), 1, "second identical call must come from the cache")
+                R._subject_alpha(img * 0.5)
+                self.assertEqual(len(calls), 2, "different pixels -> new matte")
+                CONFIG.__dict__["rembg_model"], prev = "other-model", CONFIG.rembg_model
+                R._subject_alpha(img)
+                self.assertEqual(len(calls), 3, "different model -> new matte")
+                CONFIG.__dict__["rembg_model"] = prev
+            finally:
+                CONFIG.__dict__["root"] = old_root
+                sys.modules.pop("rembg", None)
+                R._rembg_sessions.clear()
+
+
+class Shoot(unittest.TestCase):             # 2.3
+    @staticmethod
+    def _sig(i):
+        v = np.zeros(128, np.float32)
+        v[i] = 1.0
+        return v
+
+    def test_groups_split_on_gap_and_colour_and_inherit_keeps_exposure(self):
+        items = [{"id": 1, "t": 0, "sig": self._sig(0)}, {"id": 2, "t": 60, "sig": self._sig(0)},
+                 {"id": 3, "t": 120, "sig": self._sig(100)},        # outfit change
+                 {"id": 4, "t": 5000, "sig": self._sig(100)}]       # long gap
+        g = shoot.group_photos(items, gap_s=900, thr=0.4)
+        self.assertEqual([[x["id"] for x in grp] for grp in g], [[1, 2], [3], [4]])
+        rep = {"develop": {"exposure_ev": 0.9}, "confidence": 0.9,
+               "retouch": {"gender": "female", "skin_type": "olive", "subject_exposure": 0.8,
+                           "clothing": {"color": "white"}}}
+        member = {"develop": {"exposure_ev": -0.2}, "confidence": 0.5,
+                  "retouch": {"gender": "male", "subject_exposure": 0.1, "clothing": {"color": "red"}}}
+        out = shoot.inherit(rep, member)
+        self.assertEqual((out["retouch"]["gender"], out["retouch"]["clothing"]["color"]), ("female", "white"))
+        self.assertEqual((out["develop"]["exposure_ev"], out["retouch"]["subject_exposure"]), (-0.2, 0.1))
+        fresh = shoot.inherit(rep, None)                            # no analysis yet: exposure zeroed
+        self.assertEqual((fresh["develop"]["exposure_ev"], fresh["retouch"]["subject_exposure"]), (0.0, 0.0))
+
+
+class Timing(unittest.TestCase):            # 0.1
+    def test_stages_accumulate_and_summarise(self):
+        timing.begin()
+        with timing.stage("retouch"):
+            with timing.stage("retouch.matte"):
+                pass
+        t = timing.finish("x")
+        self.assertIn("retouch", t)
+        self.assertIn("retouch.matte", t)
+        self.assertIn("total", t)
+        self.assertEqual(timing.finish(), {})                       # no active timer -> no-op
+
+
+class AnalysisRetry(unittest.TestCase):     # parser fix
+    def test_retries_once_then_succeeds(self):
+        from pipeline import analysis as A
+        good = A._json_schema_hint()      # the schema example is itself a valid analysis
+        A.PhotoAnalysis.model_validate_json(good)
+        replies = iter(["```json {oops", good])
+        calls = []
+
+        def create(**kw):
+            calls.append(1)
+            txt = next(replies)
+            return types.SimpleNamespace(stop_reason="end_turn", content=[types.SimpleNamespace(type="text", text=txt)])
+
+        client = types.SimpleNamespace(base_url="http://localhost:1234", messages=types.SimpleNamespace(create=create))
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "a.jpg"
+            from PIL import Image
+            Image.new("RGB", (64, 64), (90, 90, 90)).save(p)
+            res = A.analyze_preview(p, client)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNotNone(res)
+
+
+if __name__ == "__main__":
+    unittest.main()
