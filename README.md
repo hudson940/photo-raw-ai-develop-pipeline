@@ -3,6 +3,20 @@
 Watch folder → work queue → RAW preview extraction → AI vision analysis → RAW develop
 (16-bit TIFF) → deterministic retouch → publish/archive with a decision log.
 
+## Screenshots
+
+The web UI (see [Web UI](#web-ui-review--batch-redo)). All screenshots use **synthetic demo images**
+generated for this documentation — no real photos, people or private data.
+
+| | |
+|---|---|
+| ![Gallery](docs/screenshots/gallery.jpg) | ![Live preview](docs/screenshots/live-preview.jpg) |
+| **Gallery** — every photo with its latest render, state, keep/cut marks, filtering and batch actions. | **Lightbox + Adjust panel** — change a value and a ~1600 px proxy render appears about a second later (nothing is published until you press *Render*). |
+| ![Crop](docs/screenshots/crop-editor.jpg) | ![Erase](docs/screenshots/erase-tool.jpg) |
+| **Crop, rotate & straighten** on the full-frame original. | **Erase objects** — paint over what should go; content-aware or generative fill. |
+| ![Redo wizard](docs/screenshots/redo-wizard.png) | ![Mobile](docs/screenshots/gallery-mobile.png) |
+| **Batch redo wizard** — only the parameters you enable are overridden. | **Mobile** — the same app, responsive. |
+
 ## Deploy with Docker Compose
 
 For a server deployment, `docker compose` runs the web UI and the worker from one image,
