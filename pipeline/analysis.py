@@ -441,40 +441,44 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
         image_bytes = preview_path.read_bytes()
     image_b64 = base64.standard_b64encode(image_bytes).decode()
 
-    response = client.messages.create(
-        model=CONFIG.model,
-        max_tokens=16000,
-        **_reasoning_kwargs(client),
-        system=SYSTEM_PROMPT + "\n\nOutput ONLY valid JSON matching this exact schema (no markdown fences, no extra text):\n" + _json_schema_hint(),
-        messages=[{
-            "role": "user",
-            "content": [
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": image_b64,
+    result, last_err = None, ""
+    for attempt in (1, 2):   # local models sometimes emit a malformed reply; one retry fixes most
+        response = client.messages.create(
+            model=CONFIG.model,
+            max_tokens=16000,
+            **_reasoning_kwargs(client),
+            system=SYSTEM_PROMPT + "\n\nOutput ONLY valid JSON matching this exact schema (no markdown fences, no extra text):\n" + _json_schema_hint(),
+            messages=[{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": image_b64,
+                        },
                     },
-                },
-                {"type": "text", "text": user_prompt},
-            ],
-        }],
-    )
+                    {"type": "text", "text": user_prompt},
+                ],
+            }],
+        )
 
-    if response.stop_reason == "refusal":
-        raise RuntimeError("Model refused to analyze this image")
+        if response.stop_reason == "refusal":
+            raise RuntimeError("Model refused to analyze this image")
 
-    raw = "".join(b.text for b in response.content if b.type == "text")
-    cleaned = _extract_json(raw)
-    try:
-        result = PhotoAnalysis.model_validate_json(cleaned)
-    except ValueError as exc:
-        snippet = raw.strip()[:300].replace("\n", " ")
-        raise RuntimeError(
-            f"Model '{CONFIG.model}' did not return valid analysis JSON. "
-            f"Response started with: {snippet!r}"
-        ) from exc
+        raw = "".join(b.text for b in response.content if b.type == "text")
+        cleaned = _extract_json(raw)
+        try:
+            result = PhotoAnalysis.model_validate_json(cleaned)
+            break
+        except ValueError as exc:
+            snippet = raw.strip()[:200].replace("\n", " ")
+            last_err = (f"Model '{CONFIG.model}' did not return valid analysis JSON "
+                        f"(stop={response.stop_reason}, {str(exc).splitlines()[0][:160]}). Response started with: {snippet!r}")
+            log.warning("%s: attempt %d: %s", preview_path.name, attempt, last_err)
+    if result is None:
+        raise RuntimeError(last_err)
 
     # The preview is upright (make_preview applies the RAW's flip), so the model should only
     # ever straighten slightly. Anything bigger is a misjudgement and would flip the shot;
