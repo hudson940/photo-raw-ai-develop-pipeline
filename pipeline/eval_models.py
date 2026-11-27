@@ -8,6 +8,13 @@ studio) and pseudo-labels from data/decision_log.jsonl (earlier analyses) for th
 
   env -u ANTHROPIC_BASE_URL python -m pipeline.eval_models --models qwen3-vl-8b-instruct,google/gemma-4-e4b
   python -m pipeline.eval_models --n 10 --ids 904,909 --models ...     # explicit ids
+
+Paid / remote model (3.6): name the endpoint and the *environment variable that holds the key*
+(the key itself is never printed or logged; this tool only reads the variable you name):
+  MY_KEY=... python -m pipeline.eval_models --models <paid-model-id> \
+      --base-url https://api.anthropic.com --api-key-env MY_KEY --n 20
+Models listed before `--base-url`-less runs use the default local endpoint; to compare local and
+paid in one table, run both and compare the printed summaries / the JSON files.
 """
 import argparse
 import json
@@ -86,7 +93,7 @@ def pick_photos(conn, n: int, ids: list[int] | None) -> list[tuple[int, Path, di
     return res
 
 
-def run_model(model: str, photos) -> dict:
+def run_model(model: str, photos, client=None) -> dict:
     from . import analysis
     CONFIG.__dict__["model"] = model
     rows = []
@@ -94,7 +101,7 @@ def run_model(model: str, photos) -> dict:
         t = time.time()
         r = {"id": i, "label": lab, "meter_ev": _skin_meter_ev(pv)}
         try:
-            a = analysis.analyze_preview(pv)
+            a = analysis.analyze_preview(pv, client)
             r.update(ok=True, s=round(time.time() - t, 1), is_portrait=a.retouch.is_portrait,
                      gender=a.retouch.gender, skin_type=a.retouch.skin_type,
                      exposure_ev=a.develop.exposure_ev, subject_exposure=a.retouch.subject_exposure,
@@ -130,13 +137,24 @@ def main() -> None:
     ap.add_argument("--models", default=CONFIG.model, help="comma-separated model ids")
     ap.add_argument("--n", type=int, default=20)
     ap.add_argument("--ids", help="comma-separated photo ids instead of the default sample")
+    ap.add_argument("--base-url", help="Anthropic-compatible endpoint for these models (default: the configured one)")
+    ap.add_argument("--api-key-env", help="name of the environment variable holding the API key for --base-url")
     ap.add_argument("--out", help="write full per-photo results here (JSON)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.WARNING)
     conn = db.connect(CONFIG.db_path)
     photos = pick_photos(conn, args.n, [int(x) for x in args.ids.split(",")] if args.ids else None)
     print(f"{len(photos)} photos; models: {args.models}")
-    results = [run_model(m.strip(), photos) for m in args.models.split(",") if m.strip()]
+    client = None
+    if args.base_url:
+        import os
+        import anthropic
+        key = os.environ.get(args.api_key_env or "", "")
+        if not key:
+            raise SystemExit(f"--base-url needs --api-key-env naming a set environment variable (got {args.api_key_env!r})")
+        client = anthropic.Anthropic(base_url=args.base_url, api_key=key)
+        CONFIG.__dict__["escalation_model"] = ""         # evaluate the named model alone, no cascade
+    results = [run_model(m.strip(), photos, client) for m in args.models.split(",") if m.strip()]
     sums = [summarize(r) for r in results]
     cols = ["model", "valid", "p50_s", "max_s", "is_portrait", "gender", "skin_type", "exp_vs_meter_ev", "flat_exposure"]
     print("\n| " + " | ".join(cols) + " |\n|" + "---|" * len(cols))
