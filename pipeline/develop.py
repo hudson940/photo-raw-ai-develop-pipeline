@@ -7,7 +7,10 @@ final delivery.
 """
 
 import io
+import hashlib
 import json
+import shutil
+import os
 import logging
 import math
 import subprocess
@@ -281,7 +284,57 @@ def _decode_jpeg(path: Path) -> np.ndarray:
     return rgb.astype(np.float32) / 255.0
 
 
-def develop(raw_path: Path, analysis_json: str, output_dir: Path) -> Path:
+def _cache_key(raw_path: Path, dp: dict) -> str:
+    st = raw_path.stat()
+    blob = json.dumps({"dp": dp, "size": st.st_size, "mtime": int(st.st_mtime),
+                       "knee": CONFIG.highlight_rolloff_knee, "v": 1}, sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+
+def _evict_cache(cdir: Path) -> None:
+    files = sorted(cdir.glob("*.tiff"), key=lambda f: f.stat().st_mtime)
+    total = sum(f.stat().st_size for f in files)
+    while files and total > CONFIG.develop_cache_mb * 1e6:
+        f = files.pop(0)
+        total -= f.stat().st_size
+        f.unlink(missing_ok=True)
+
+
+def develop(raw_path: Path, analysis_json: str, output_dir: Path, use_cache: bool = True) -> Path:
+    """Stage 4 development -> 16-bit TIFF. Reduced renders (see develop_cache_max_edge) are
+    cached by (develop params, RAW identity), so a retouch-only change skips the RAW decode;
+    `use_cache=False` (redo --from-raw) forces a fresh decode."""
+    dp = json.loads(analysis_json)["develop"]
+    edge = int(dp.get("render_edge") or 0)
+    cacheable = use_cache and 0 < edge <= CONFIG.develop_cache_max_edge and not is_jpeg(raw_path)
+    if not cacheable:
+        return _develop(raw_path, analysis_json, output_dir)
+    cdir = CONFIG.work / "devcache"
+    cdir.mkdir(parents=True, exist_ok=True)
+    cfile = cdir / f"{raw_path.stem}.{_cache_key(raw_path, dp)}.tiff"
+    dest = output_dir / f"{raw_path.stem}.tiff"
+    if cfile.exists():
+        dest.unlink(missing_ok=True)
+        try:
+            os.link(cfile, dest)
+        except OSError:
+            shutil.copy2(cfile, dest)
+        os.utime(cfile)
+        log.info("develop cache hit (%s)", cfile.name)
+        return dest
+    out = _develop(raw_path, analysis_json, output_dir)
+    try:
+        for old in cdir.glob(f"{raw_path.stem}.*.tiff"):        # keep the newest few per photo
+            if old != cfile and len(list(cdir.glob(f"{raw_path.stem}.*.tiff"))) > 3:
+                old.unlink(missing_ok=True)
+        os.link(out, cfile)
+        _evict_cache(cdir)
+    except OSError as exc:
+        log.warning("develop cache write failed: %s", exc)
+    return out
+
+
+def _develop(raw_path: Path, analysis_json: str, output_dir: Path) -> Path:
     """Run Stage 4 development. Returns path to the exported 16-bit TIFF."""
     analysis = json.loads(analysis_json)
     dp = analysis["develop"]
@@ -398,4 +451,4 @@ def _develop_with_darktable(raw_path: Path, dp: dict, output_dir: Path) -> Path:
 
 
 from . import timing as _timing  # noqa: E402
-_timing.wrap(globals(), {"develop": "develop"})
+_timing.wrap(globals(), {"develop": "develop", "_develop": "develop.decode"})

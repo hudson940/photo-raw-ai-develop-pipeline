@@ -63,6 +63,11 @@ class Config:
     preview_long_edge: int = int(os.environ.get("PIPELINE_PREVIEW_LONG_EDGE", "1536"))
     # persistent per-photo proxy (made at ingest from the free embedded JPEG): quality gate, editor
     # previews, face/matte work read this instead of decoding the RAW
+    # developed-image cache (work/devcache): a retouch-only change re-uses the developed TIFF
+    # instead of re-decoding the RAW. Only renders at <= this long edge are cached (0 = off);
+    # total size is capped, oldest entries evicted first.
+    develop_cache_max_edge: int = int(os.environ.get("PIPELINE_DEVELOP_CACHE_MAX_EDGE", "2560"))
+    develop_cache_mb: int = int(os.environ.get("PIPELINE_DEVELOP_CACHE_MB", "2048"))
     proxy_long_edge: int = int(os.environ.get("PIPELINE_PROXY_LONG_EDGE", "2048"))
     # Big enough that a local reasoning model (Qwen3-VL etc.) can "think" and still answer.
     canary_max_tokens: int = int(os.environ.get("PIPELINE_CANARY_MAX_TOKENS", "1024"))

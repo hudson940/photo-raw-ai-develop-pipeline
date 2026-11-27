@@ -323,7 +323,7 @@ def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
             raise RuntimeError(f"neither a developed TIFF nor the RAW for {row['filename']} was found")
         log.info("Developing %s from RAW", raw.name)
         CONFIG.work.mkdir(parents=True, exist_ok=True)
-        tiff = develop(raw, analysis_json, CONFIG.work)
+        tiff = develop(raw, analysis_json, CONFIG.work, use_cache=not args.from_raw)
 
     result = retouch(tiff, analysis_json, photo_id)
     if result == tiff:
