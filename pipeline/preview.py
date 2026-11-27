@@ -137,3 +137,7 @@ def make_preview(raw_path: Path) -> Path:
                 STORAGE.put(dest)
                 return dest
     raise PreviewError(f"Could not produce a preview for {raw_path}")
+
+
+from . import timing as _timing  # noqa: E402
+_timing.wrap(globals(), {"make_preview": "preview"})

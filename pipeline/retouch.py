@@ -2442,3 +2442,17 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
     log.info("Retouched %s -> %s (faces=%d, bg=%s)", tiff_path.name, dest.name,
              len(faces), bg_action)
     return dest
+
+
+from . import timing as _timing  # noqa: E402  (instrumentation only; no behaviour change)
+_timing.wrap(globals(), {
+    "_retouch": "retouch", "_load_image": "retouch.load", "_save_tiff": "retouch.save",
+    "_subject_alpha": "retouch.matte", "_detect_faces": "retouch.faces",
+    "_foreground_faces": "retouch.fgfaces", "_skin_mask": "retouch.skinmask",
+    "_auto_levels": "retouch.autolevels", "_soften_skin": "retouch.soften",
+    "_remove_blemishes": "retouch.blemish", "_hair_mask": "retouch.hair",
+    "_find_backdrop": "retouch.backdrop", "_clean_backdrop": "retouch.bgclean",
+    "_expand_backdrop": "retouch.bgexpand", "_reflective_floor": "retouch.floor",
+    "_brighten_skin": "retouch.skinlift", "_skin_tone_correction": "retouch.skintone",
+    "_clothing_color_grade": "retouch.cloth", "_comfy_inpaint": "retouch.comfy",
+})

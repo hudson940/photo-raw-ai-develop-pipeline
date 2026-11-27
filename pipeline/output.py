@@ -63,6 +63,10 @@ def _decision_log(photo_id: int, filename: str, state: str, analysis_json: str |
     }
     if analysis_json:
         log_entry["analysis"] = json.loads(analysis_json)
+    from . import timing
+    snap = timing.snapshot()
+    if snap:
+        log_entry["timing"] = snap
     return log_entry
 
 
@@ -222,3 +226,7 @@ def finalize(
     cleanup_intermediates(Path(filename).stem)
 
     return log_entry
+
+
+from . import timing as _timing  # noqa: E402
+_timing.wrap(globals(), {"publish_done": "publish", "_to_jpeg": "publish.encode"})

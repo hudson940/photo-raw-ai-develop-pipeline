@@ -98,3 +98,7 @@ def _summary(r: dict) -> str:
     if "overexposed" in r["flags"]:
         bits.append(f"overexposed ({r['highlight_clip']*100:.0f}% blown)")
     return ", ".join(bits)
+
+
+from . import timing as _timing  # noqa: E402
+_timing.wrap(globals(), {"assess": "gate"})

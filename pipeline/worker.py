@@ -21,6 +21,7 @@ from .develop import develop, DevelopError
 from .output import finalize
 from .overrides import apply_overrides, background_overridden, force_keep_background
 from .preview import make_preview
+from . import timing
 from .quality import assess
 from .retouch import retouch
 
@@ -94,6 +95,7 @@ def process_one(conn: sqlite3.Connection, client: anthropic.Anthropic,
 
     photo_id, raw_path = row["id"], Path(row["path"])
     log.info("Processing #%d %s (attempt %d)", photo_id, raw_path.name, row["attempts"] + 1)
+    timing.begin()
 
     if not raw_path.exists():
         db.set_state(conn, photo_id, "failed", error="source file disappeared from inbox")
@@ -187,6 +189,7 @@ def process_one(conn: sqlite3.Connection, client: anthropic.Anthropic,
 
         # Stages 7-8 — output & archive
         _stage_finalize(conn, photo_id, raw_path.name, raw_path, final_image, analysis_json)
+        timing.finish(f"#{photo_id}")
 
     except anthropic.AuthenticationError:
         db.set_state(conn, photo_id, "failed", error="ANTHROPIC_API_KEY invalid or missing")

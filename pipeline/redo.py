@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from .config import CONFIG
-from . import db
+from . import db, timing
 from .develop import develop
 from .output import cleanup_intermediates, publish_done, write_rapidraw_sidecar
 from .overrides import (
@@ -291,6 +291,7 @@ def _dump_mask(conn, photo_id: int) -> None:
 
 def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
     """Render one photo, applying overrides. Raises on any problem so a batch can continue."""
+    timing.begin()
     row = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
     if row is None:
         raise RuntimeError(f"#{photo_id} not in the queue")
@@ -329,6 +330,7 @@ def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
         log.warning("#%d nothing to retouch with these settings — output is the developed TIFF", photo_id)
 
     out_path = publish_done(row["id"], row["filename"], result)
+    timing.finish(f"#{photo_id}")
     write_rapidraw_sidecar(row["filename"], analysis_json)
     cleanup_intermediates(Path(row["filename"]).stem)
     with conn:

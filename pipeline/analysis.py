@@ -495,3 +495,7 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
         result.scene_description,
     )
     return result
+
+
+from . import timing as _timing  # noqa: E402
+_timing.wrap(globals(), {"analyze_preview": "analysis"})

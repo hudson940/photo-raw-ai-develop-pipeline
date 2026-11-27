@@ -395,3 +395,7 @@ def _develop_with_darktable(raw_path: Path, dp: dict, output_dir: Path) -> Path:
         )
     log.info("Developed (darktable) %s -> %s", raw_path.name, dest.name)
     return dest
+
+
+from . import timing as _timing  # noqa: E402
+_timing.wrap(globals(), {"develop": "develop"})
