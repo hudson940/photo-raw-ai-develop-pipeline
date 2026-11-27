@@ -2009,17 +2009,17 @@ def _comfy_engine() -> str:
 
 
 def _comfy_inpaint(img: np.ndarray, regen: np.ndarray, prompt: str,
-                  denoise: float = 1.0) -> np.ndarray:
+                  denoise: float = 1.0, engine: str | None = None) -> np.ndarray:
     """Regenerate the regions where `regen` (float 0..1, 1 = regenerate) is set, via
     ComfyUI inpainting, and return the full-size result image. The caller decides how
     to composite it (background replace keeps the subject; erase keeps everything
     outside the drawn mask). denoise < 1 refines what is already there (the masked area
     is pre-filled by the caller) instead of generating from scratch."""
-    if _PROXY:
+    if _PROXY and engine != "sd15":      # proxy renders only ever use the cheap SD1.5 engine
         raise RetouchError("generative fill is skipped in proxy renders")
     import httpx
 
-    flux = _comfy_engine() == "flux"
+    flux = (engine or _comfy_engine()) == "flux"
     workflow = json.loads((_WORKFLOW_DIR / ("inpaint_flux.json" if flux else "inpaint.json"))
                           .read_text())["nodes"]
 
@@ -2030,6 +2030,17 @@ def _comfy_inpaint(img: np.ndarray, regen: np.ndarray, prompt: str,
     sw, sh = int(w * scale) // 8 * 8, int(h * scale) // 8 * 8
     small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
     small_mask = cv2.resize(regen, (sw, sh), interpolation=cv2.INTER_LINEAR)
+
+    # an identical request (same pixels, mask, prompt, denoise, engine) returns the stored result:
+    # re-rendering other settings of a photo never pays the generative step twice
+    ckey = hashlib.sha1(
+        (np.clip(small, 0, 1) * 255).astype(np.uint8).tobytes()
+        + (np.clip(small_mask, 0, 1) * 255).astype(np.uint8).tobytes()
+        + f"|{prompt}|{denoise:.3f}|{'flux' if flux else 'sd15'}".encode()).hexdigest()[:20]
+    cfile = CONFIG.root / "cache" / "inpaint" / f"{ckey}.png"
+    if cfile.exists():
+        log.info("generative inpaint cache hit (%s)", cfile.name)
+        return cv2.resize(_load_image(cfile), (w, h), interpolation=cv2.INTER_LANCZOS4)
 
     tmp = CONFIG.output / f".comfy_{uuid.uuid4().hex[:8]}"
     tmp.mkdir(exist_ok=True)
@@ -2101,6 +2112,11 @@ def _comfy_inpaint(img: np.ndarray, regen: np.ndarray, prompt: str,
         result_path.write_bytes(resp.content)
 
     generated = _load_image(result_path)
+    try:
+        cfile.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(cfile), cv2.cvtColor((np.clip(generated, 0, 1) * 65535).astype(np.uint16), cv2.COLOR_RGB2BGR))
+    except OSError as exc:
+        log.warning("could not cache the inpaint result: %s", exc)
     return cv2.resize(generated, (w, h), interpolation=cv2.INTER_LANCZOS4)
 
 
@@ -2210,9 +2226,16 @@ def _erase_regions(img: np.ndarray, mask: np.ndarray, method: str, prompt: str) 
     if not hard.any():
         return img
     if method == "generative":
-        generated = _comfy_inpaint(img, mask, prompt or
-                                   "empty scene, seamless continuation of the surrounding "
-                                   "background, nothing there")
+        try:
+            generated = _comfy_inpaint(img, mask, prompt or
+                                       "empty scene, seamless continuation of the surrounding "
+                                       "background, nothing there",
+                                       engine="sd15" if _PROXY else None)
+        except RetouchError as exc:
+            if not _PROXY:
+                raise
+            log.info("proxy erase: generative preview unavailable (%s) — showing content-aware", exc)
+            return _erase_regions(img, mask, "content-aware", prompt)
         m = _feather(np.clip(mask, 0, 1), 3.0)[..., None]
         return np.clip(img * (1 - m) + generated * m, 0, 1)
 

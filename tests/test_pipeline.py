@@ -267,5 +267,33 @@ class Cull(unittest.TestCase):              # 2.10
         self.assertEqual(cull.hamming(a, b), 64)
 
 
+class ProxyGenerative(unittest.TestCase):   # 2.8
+    def test_proxy_erase_degrades_to_content_aware_when_comfy_is_down(self):
+        img = np.random.RandomState(1).rand(120, 120, 3).astype(np.float32)
+        mask = np.zeros((120, 120), np.float32)
+        mask[40:60, 40:60] = 1
+        R._PROXY = True
+        old = CONFIG.comfyui_url
+        CONFIG.__dict__["comfyui_url"] = "http://127.0.0.1:9"      # nothing listens here
+        try:
+            out = R._erase_regions(img, mask, "generative", "")
+        finally:
+            R._PROXY = False
+            CONFIG.__dict__["comfyui_url"] = old
+        self.assertEqual(out.shape, img.shape)
+        self.assertFalse(np.allclose(out[45:55, 45:55], img[45:55, 45:55]), "hole must be filled")
+
+    def test_final_render_still_raises_without_comfy(self):
+        mask = np.zeros((64, 64), np.float32)
+        mask[10:20, 10:20] = 1
+        old = CONFIG.comfyui_url
+        CONFIG.__dict__["comfyui_url"] = "http://127.0.0.1:9"
+        try:
+            with self.assertRaises(R.RetouchError):
+                R._erase_regions(np.zeros((64, 64, 3), np.float32), mask, "generative", "")
+        finally:
+            CONFIG.__dict__["comfyui_url"] = old
+
+
 if __name__ == "__main__":
     unittest.main()
