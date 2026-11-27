@@ -379,7 +379,8 @@ def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
         # of its exact input. A crop/rotation/exposure/erase change alters the pixels -> miss.
         key = hashlib.sha1(CONFIG.rembg_model.encode() + small8.tobytes()).hexdigest()[:16]
         cdir = CONFIG.root / "masks"
-        cfile = cdir / f"{_LAYER_ID or 'x'}.{key}.matte.png"
+        tag = _MATTE_TAG or _LAYER_ID or "x"
+        cfile = cdir / f"{tag}.{key}.matte.png"
         a8 = None
         if cfile.exists():
             a8 = cv2.imread(str(cfile), cv2.IMREAD_GRAYSCALE)
@@ -399,7 +400,7 @@ def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
             a8 = np.array(cut.split()[-1])
             try:
                 cdir.mkdir(parents=True, exist_ok=True)
-                for old in cdir.glob(f"{_LAYER_ID or 'x'}.*.matte.png"):   # one entry per photo
+                for old in cdir.glob(f"{tag}.*.matte.png"):   # one entry per photo
                     old.unlink(missing_ok=True)
                 cv2.imwrite(str(cfile), a8)
             except OSError as exc:
@@ -1940,6 +1941,8 @@ def _comfy_inpaint(img: np.ndarray, regen: np.ndarray, prompt: str,
     to composite it (background replace keeps the subject; erase keeps everything
     outside the drawn mask). denoise < 1 refines what is already there (the masked area
     is pre-filled by the caller) instead of generating from scratch."""
+    if _PROXY:
+        raise RetouchError("generative fill is skipped in proxy renders")
     import httpx
 
     flux = _comfy_engine() == "flux"
@@ -2276,11 +2279,17 @@ def _apply_background(img: np.ndarray, action: str, prompt: str,
 
 # -------------------------------------------------------------------- entry point
 
-def retouch(tiff_path: Path, analysis_json: str, photo_id: int | None = None) -> Path:
+_PROXY = False                       # proxy (editor) render: no generative steps, separate matte cache
+_MATTE_TAG: str | None = None
+
+
+def retouch(tiff_path: Path, analysis_json: str, photo_id: int | None = None,
+            proxy: bool = False, cache_tag: str | None = None) -> Path:
     """Run Stages 5-6. Returns the retouched image path, or the input path
     unchanged when there is nothing to do. photo_id enables saving the automatic background
     layers and applying the operator's layer edits (see layer_path)."""
-    global _LAYER_ID, _ERASED
+    global _LAYER_ID, _ERASED, _PROXY, _MATTE_TAG
+    _PROXY, _MATTE_TAG = proxy, cache_tag
     _LAYER_ID = None if photo_id is None else str(photo_id)
     _ERASED = None
     if _LAYER_ID is not None:      # the layers this render makes replace the previous ones
@@ -2289,7 +2298,8 @@ def retouch(tiff_path: Path, analysis_json: str, photo_id: int | None = None) ->
     try:
         return _retouch(tiff_path, analysis_json)
     finally:
-        _LAYER_ID = _ERASED = None
+        _LAYER_ID = _ERASED = _MATTE_TAG = None
+        _PROXY = False
 
 
 def _retouch(tiff_path: Path, analysis_json: str) -> Path:

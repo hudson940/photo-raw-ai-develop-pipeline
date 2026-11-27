@@ -1085,6 +1085,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._upload(user)
             if m := re.fullmatch(r"/api/photos/(\d+)/erase", url.path):
                 return self._erase(int(m.group(1)), user=user)
+            if m := re.fullmatch(r"/api/photos/(\d+)/proxy", url.path):
+                return self._proxy(int(m.group(1)), user=user)
             if m := re.fullmatch(r"/api/photos/(\d+)/layer/(\w+)", url.path):
                 return self._layer_edit(int(m.group(1)), m.group(2), user=user)
             if m := re.fullmatch(r"/api/photos/(\d+)/select", url.path):
@@ -1521,6 +1523,25 @@ class Handler(BaseHTTPRequestHandler):
                          skin_exposure=bool(body.get("skin_exposure")),
                          share=share_token, user=(user or {}).get("username"))
         self._json({"job": _job_public(job)}, 202)
+
+    def _proxy(self, photo_id: int, user: dict | None = None) -> None:
+        """Interactive-editor preview: render the photo with `overrides` at ~1600 px (cached
+        matte, no generative fill, never published) and return the JPEG."""
+        body = self._read_json()
+        if body is None:
+            return self._error(400, "invalid JSON body")
+        row = _photo_row(self._conn(), photo_id)
+        if row is None or (user is not None and not _photo_visible(row, user)):
+            return self._error(404, "photo not found")
+        if row["raw_removed"]:
+            return self._error(409, "RAW removed (album finalized)")
+        from .proxy_render import render_proxy
+        try:
+            path, t = render_proxy(photo_id, normalize_overrides(body.get("overrides") or {}))
+        except Exception as exc:                      # noqa: BLE001
+            log.exception("proxy render #%d failed", photo_id)
+            return self._error(500, f"proxy render failed: {exc}")
+        self._file(path, "image/jpeg")
 
     def _erase(self, photo_id: int, share_token: str | None = None,
                user: dict | None = None) -> None:
