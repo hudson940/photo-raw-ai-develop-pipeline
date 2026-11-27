@@ -3,7 +3,7 @@
 # Deploy / update PhotoCapibara on the VPS.
 #
 # Usage:
-#   deploy/deploy.sh            # sync code + rebuild + restart webui
+#   DEPLOY_HOST=user@server deploy/deploy.sh   # sync code + rebuild + restart webui (host is never committed)
 #   deploy/deploy.sh --data     # also rsync the local data/ (excludes work/) — first deploy / refresh
 #   deploy/deploy.sh --worker   # also rebuild + (re)start the worker (needs a valid ANTHROPIC_API_KEY)
 #
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 # --- config (override via env) ---------------------------------------------
-HOST="${DEPLOY_HOST:-anderson@<SERVER_IP>}"
+HOST="${DEPLOY_HOST:?set DEPLOY_HOST to user@server (the VPN address), e.g. DEPLOY_HOST=user@<SERVER_IP>}"
 DIR="${DEPLOY_DIR:-/home/anderson/photos_capibara}"
 PROFILE="${DEPLOY_PROFILE:-auth}"
 SSH_OPTS=(-o BatchMode=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=6 -o ConnectTimeout=20)
@@ -63,4 +63,4 @@ ssh "${SSH_OPTS[@]}" "$HOST" "cd '$DIR' && \
   until [ \"\$(docker inspect -f '{{.State.Health.Status}}' photos_capibara-webui-1 2>/dev/null)\" = healthy ]; do sleep 3; done && \
   docker compose --profile '$PROFILE' ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'"
 
-echo "==> done. https://fotos.capibaraeventos.com  (direct: http://<SERVER_IP>:8765)"
+echo "==> done. https://fotos.capibaraeventos.com  (direct: http://${HOST#*@}:8765)"

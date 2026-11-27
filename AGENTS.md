@@ -179,7 +179,7 @@ marks session cookies `Secure` based on it.
 
 ## Updating the code
 
-From the workstation (`/home/anderson/photorawproject`):
+From the workstation (`/home/anderson/photorawproject`; replace `<SERVER_IP>` with the server's VPN address, and export `DEPLOY_HOST=user@<SERVER_IP>` for `deploy/deploy.sh`):
 
 ```bash
 rsync -az --delete \
