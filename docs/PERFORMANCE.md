@@ -37,3 +37,18 @@ ComfyUI on this workstation (SD1.5 + FLUX.1 Fill Q8), sandboxed #909 erase of th
 
 ## No-face fallback (3.3)
 When the VLM says portrait but no face is detected, the head is estimated from the matte (top slice of the subject bbox); tiny blobs and wide tops are refused, gender is never classified on it, and QA flags "face estimated from silhouette". On this shoot every frame has a detected face, so this is a safety net (checked with the detector forced off on 909/915/891).
+
+## Exposure meter check on all 55 shoot photos (2.6)
+Sandboxed proxy renders, QA `skin_p50` (median skin luminance of the finished frame; 0.40 = mid-tone target):
+
+| Mode | skin_p50 median | p10 - p90 | mean \|p50 - 0.40\| | skin clipped |
+|---|---|---|---|---|
+| no lift | 0.32 | 0.19 - 0.42 | 0.101 | 0/55 |
+| **auto-meter** | 0.38 | 0.31 - 0.45 | **0.045** | 5/55 |
+| my earlier manual lifts | 0.37 | 0.23 - 0.57 | 0.119 | 8/55 |
+
+The meter is much tighter than the hand-tuned preview-based lifts it replaces (the earlier correlation of ~0.1 was against *those* lifts, which turn out to be the noisier reference). Caveat: the metric measures the same quantity the meter targets, so it shows consistency, not taste. 6 frames end up slightly farther from 0.40 than with no lift (894, 897, 911, 913, 917, 954: bright faces being lowered or clamped); none is flagged "too dark". 5 frames are flagged for clipped skin (highlights) and deserve a look in the gallery.
+
+## Not done / needs the owner
+* Paid-model comparison (3.6): not run - it needs a paid API key, which this work must not touch. The cascade, the monthly cap and the per-call log are ready (`PIPELINE_ESCALATION_*`); the local default would have escalated 0 of the 9 shoot representatives.
+* Deploying this branch is the owner's decision.
