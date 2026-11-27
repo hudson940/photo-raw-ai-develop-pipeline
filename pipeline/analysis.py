@@ -421,6 +421,20 @@ def _skin_only_jpeg(preview_path: Path) -> bytes:
     return buf.getvalue()
 
 
+def _fit_edge(jpeg: bytes, edge: int) -> bytes:
+    """Downscale the JPEG sent to the model to `edge` px on the long side (0 = as is)."""
+    if edge <= 0:
+        return jpeg
+    im = Image.open(io.BytesIO(jpeg))
+    if max(im.size) <= edge:
+        return jpeg
+    im = im.convert("RGB")
+    im.thumbnail((edge, edge), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=88)
+    return buf.getvalue()
+
+
 def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = None) -> PhotoAnalysis:
     """Run vision analysis on a preview JPEG. Raises on API or validation failure."""
     client = client or anthropic.Anthropic()
@@ -439,6 +453,7 @@ def analyze_preview(preview_path: Path, client: anthropic.Anthropic | None = Non
                         "only, ignoring the gray area.")
     else:
         image_bytes = preview_path.read_bytes()
+    image_bytes = _fit_edge(image_bytes, CONFIG.analysis_edge)
     image_b64 = base64.standard_b64encode(image_bytes).decode()
 
     result, last_err = None, ""
