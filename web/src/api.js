@@ -28,6 +28,19 @@ export const SHARE_THEME = SHARE ? (SHARE.theme || "default") : null;
 export const api = {
   get: (p) => req("GET", p),
   post: (p, body) => req("POST", p, body),
+  // interactive-editor preview: a ~1600px render of the photo with these overrides (never
+  // published); resolves to a JPEG Blob
+  proxy: async (id, overrides, signal) => {
+    const res = await fetch(`${API}/api/photos/${id}/proxy`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ overrides }),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.error || `${res.status} ${res.statusText}`);
+    }
+    return res.blob();
+  },
   // customer album login: exchanges the link password for a session cookie
   shareLogin: (password) => req("POST", "/login", { password }),
   // raw upload: body is the File; filename passed as a query param

@@ -22,6 +22,8 @@ export default function Lightbox() {
   });
   const [zoom, setZoom] = useState({ scale: 1, tx: 0, ty: 0 });
   const [replacing, setReplacing] = useState(false);
+  const [preview, setPreviewRaw] = useState(null);   // live proxy-render URL from the Adjust panel
+  const setPreview = useCallback((u) => setPreviewRaw((old) => { if (old) URL.revokeObjectURL(old); return u; }), []);
   const wrapRef = useRef(null);
   const imgRef = useRef(null);
   const fileRef = useRef(null);
@@ -235,9 +237,10 @@ export default function Lightbox() {
           onWheel={onWheel} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
           onDoubleClick={(e) => (zoom.scale > 1 ? resetZoom() : zoomAt(2.5, e.clientX, e.clientY))}>
           <img ref={imgRef} alt="" draggable={false}
-            src={viewOriginal ? imgUrl(p.id, { original: true }) : imgUrl(p.id, { v: p.output_mtime })}
+            src={preview && !viewOriginal ? preview : viewOriginal ? imgUrl(p.id, { original: true }) : imgUrl(p.id, { v: p.output_mtime })}
             style={{ transform: `translate(${zoom.tx}px,${zoom.ty}px) scale(${zoom.scale})` }} />
           {viewOriginal && mode === "view" && <span className="stage-tag">Original</span>}
+          {preview && !viewOriginal && mode === "view" && <span className="stage-tag">Live preview — Render to apply</span>}
           {vis.length > 1 && mode === "view" && zoom.scale === 1 && <>
             <button className="lb-nav prev" aria-label="Previous photo"
               onPointerDown={(e) => e.stopPropagation()} onClick={() => step(-1)}>‹</button>
@@ -246,7 +249,7 @@ export default function Lightbox() {
           </>}
         </div>
 
-        {canDevelop && panel && mode === "view" && <AdjustPanel photo={p} rendering={rendering} />}
+        {canDevelop && panel && mode === "view" && <AdjustPanel photo={p} rendering={rendering} onPreview={setPreview} />}
       </div>
 
       {mode === "view" && vis.length > 1 && (

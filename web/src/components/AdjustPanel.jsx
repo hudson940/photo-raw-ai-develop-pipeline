@@ -7,7 +7,7 @@ import { ParamRow, RedoOptions, DEFAULT_OPTS, redoBody } from "./ParamControls.j
 // Right-hand panel of the photo editor: every redo option for the open photo, grouped in
 // collapsible sections. Checked rows are sent as overrides; Render queues a one-photo redo
 // and the new image appears when the job finishes.
-export default function AdjustPanel({ photo, rendering }) {
+export default function AdjustPanel({ photo, rendering, onPreview }) {
   const app = useApp();
   const [detail, setDetail] = useState(null);
   const [defs, setDefs] = useState(null);
@@ -21,7 +21,10 @@ export default function AdjustPanel({ photo, rendering }) {
   const [info, setInfo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [live, setLive] = useState(() => { try { return localStorage.getItem("pr_adjust_live") !== "0"; } catch { return true; } });
+  const [previewing, setPreviewing] = useState(false);
   const wasRendering = useRef(rendering);
+  const previewSeq = useRef(0);
 
   const load = async () => {
     try { setDetail(await api.get(`/api/photos/${photo.id}`)); } catch { setDetail(null); }
@@ -56,13 +59,38 @@ export default function AdjustPanel({ photo, rendering }) {
   const changes = describeOverrides(overrides);
   const nOn = (s) => s.params.filter((p) => enabled[pkey(p)]).length;
 
+  // live preview: ~400 ms after the last change, ask the server for a cheap proxy render and show
+  // it in the lightbox. Nothing is published; Render makes the real file.
+  const withBackground = (ov) => {
+    const o = { ...ov, retouch: { ...(ov.retouch || {}) } };
+    const actionPrm = flat.find((p) => pkey(p) === "background.action");
+    o.retouch.background = { action: valOf(actionPrm) || "auto", ...(o.retouch.background || {}) };
+    return o;
+  };
+  useEffect(() => {
+    if (!onPreview) return;
+    if (!live || SHARE || !changes.length || !detail) { previewSeq.current++; onPreview(null); setPreviewing(false); return; }
+    const seq = ++previewSeq.current;
+    const ctl = new AbortController();
+    const t = setTimeout(async () => {
+      setPreviewing(true);
+      try {
+        const blob = await api.proxy(photo.id, withBackground(overrides), ctl.signal);
+        if (seq === previewSeq.current) onPreview(URL.createObjectURL(blob));
+      } catch (e) {
+        if (e.name !== "AbortError" && seq === previewSeq.current) setMsg("Preview: " + e.message);
+      } finally { if (seq === previewSeq.current) setPreviewing(false); }
+    }, 400);
+    return () => { clearTimeout(t); ctl.abort(); };
+  }, [overrides, live, detail]);
+  useEffect(() => () => { previewSeq.current++; onPreview && onPreview(null); }, [photo.id]);
+  const toggleLive = (v) => { setLive(v); try { localStorage.setItem("pr_adjust_live", v ? "1" : "0"); } catch {} };
+
   const render = async () => {
     setBusy(true); setMsg("");
     // a redo without an explicit background action resets it to the default (auto); in the
     // editor, re-rendering must keep the background the photo was last rendered with
-    const ov = { ...overrides, retouch: { ...(overrides.retouch || {}) } };
-    const actionPrm = flat.find((p) => pkey(p) === "background.action");
-    ov.retouch.background = { action: valOf(actionPrm) || "auto", ...(ov.retouch.background || {}) };
+    const ov = withBackground(overrides);
     try {
       await api.post("/api/redo", redoBody([photo.id], withRenderEdge(ov, app.downloadPreset), opts));
       setMsg("Queued — rendering…");
@@ -77,6 +105,7 @@ export default function AdjustPanel({ photo, rendering }) {
         <b>Adjust</b>
         <span className="muted">#{photo.id}</span>
         <span className="spacer" />
+        {!SHARE && <label className="muted" style={{ fontSize: 12 }} title="show a quick low-resolution preview as you change values"><input type="checkbox" checked={live} onChange={(e) => toggleLive(e.target.checked)} /> live</label>}
         <button className="ghost sm" onClick={() => setInfo(!info)} title="scene + reproduce command">{info ? "Hide info" : "Info"}</button>
         <button className="ghost sm" disabled={!changes.length} onClick={reset} title="discard unsaved changes">Reset</button>
       </div>
@@ -131,7 +160,7 @@ export default function AdjustPanel({ photo, rendering }) {
             : <span className="muted">No changes — Render re-renders with the current settings.</span>}
         </div>
         <div className="row">
-          <span className="muted status">{rendering ? <><span className="live" /> rendering…</> : msg || <span title="set by the quality selector in the top bar — lower renders faster">renders at {RENDER_LABEL[app.downloadPreset] || "full resolution"}</span>}</span>
+          <span className="muted status">{rendering ? <><span className="live" /> rendering…</> : previewing ? <><span className="live" /> previewing…</> : msg || <span title="set by the quality selector in the top bar — lower renders faster">renders at {RENDER_LABEL[app.downloadPreset] || "full resolution"}</span>}</span>
           <span className="spacer" />
           {!SHARE && <button onClick={() => app.openWizard([photo.id])} title="open the step-by-step wizard">Wizard…</button>}
           <button className="primary" disabled={busy || rendering} onClick={render}>{busy ? "Queuing…" : "Render"}</button>
