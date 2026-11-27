@@ -22,6 +22,7 @@ replacement is the only step that still uses ComfyUI, and it falls back to
 the deterministic 'studio' backdrop when ComfyUI is unreachable.
 """
 
+import hashlib
 import json
 import logging
 import time
@@ -369,19 +370,41 @@ def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
     """Subject (person) alpha matte from rembg, full-res float in [0, 1]."""
     global _rembg_session
     try:
-        from rembg import new_session, remove
-    except ImportError:
-        log.warning("rembg not installed — background/clothing ops skipped")
-        return None
-    try:
-        if _rembg_session is None:
-            _rembg_session = new_session(CONFIG.rembg_model)
         h, w = img.shape[:2]
         scale = min(1.0, 1600 / max(h, w))
         small = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-        pil = Image.fromarray((np.clip(small, 0, 1) * 255).astype(np.uint8))
-        cut = remove(pil, session=_rembg_session)
-        alpha = np.array(cut.split()[-1]).astype(np.float32) / 255.0
+        small8 = (np.clip(small, 0, 1) * 255).astype(np.uint8)
+        # the matte is the slowest step (~10-16 s on CPU) and is identical on every redo of
+        # the same developed pixels, so cache the raw model output keyed by the model + a hash
+        # of its exact input. A crop/rotation/exposure/erase change alters the pixels -> miss.
+        key = hashlib.sha1(CONFIG.rembg_model.encode() + small8.tobytes()).hexdigest()[:16]
+        cdir = CONFIG.root / "masks"
+        cfile = cdir / f"{_LAYER_ID or 'x'}.{key}.matte.png"
+        a8 = None
+        if cfile.exists():
+            a8 = cv2.imread(str(cfile), cv2.IMREAD_GRAYSCALE)
+            if a8 is not None and a8.shape != small8.shape[:2]:
+                a8 = None
+        if a8 is not None:
+            log.info("matte cache hit (%s)", cfile.name)
+        else:
+            try:
+                from rembg import new_session, remove
+            except ImportError:
+                log.warning("rembg not installed — background/clothing ops skipped")
+                return None
+            if _rembg_session is None:
+                _rembg_session = new_session(CONFIG.rembg_model)
+            cut = remove(Image.fromarray(small8), session=_rembg_session)
+            a8 = np.array(cut.split()[-1])
+            try:
+                cdir.mkdir(parents=True, exist_ok=True)
+                for old in cdir.glob(f"{_LAYER_ID or 'x'}.*.matte.png"):   # one entry per photo
+                    old.unlink(missing_ok=True)
+                cv2.imwrite(str(cfile), a8)
+            except OSError as exc:
+                log.warning("could not cache matte: %s", exc)
+        alpha = a8.astype(np.float32) / 255.0
         alpha = cv2.resize(alpha, (w, h), interpolation=cv2.INTER_LINEAR)
         alpha = _solidify_alpha(alpha)               # stop light clothing going transparent
         return np.clip(_feather(alpha, max(h, w) * 0.0015), 0, 1)
