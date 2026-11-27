@@ -78,6 +78,7 @@ class Face:
     mouth_right: tuple[float, float]
     mouth_left: tuple[float, float]
     gender: str = "unknown"   # "female" | "male" | "unknown"; set after foreground filtering
+    synthetic: bool = False   # estimated from the subject matte (no detector hit), not detected
 
 
 # --------------------------------------------------------------------------- I/O
@@ -169,6 +170,35 @@ def _detect_faces(img: np.ndarray) -> list[Face]:
             ))
         return faces
     return []
+
+
+def _head_from_matte(alpha: np.ndarray) -> Face | None:
+    """Fallback when the vision model says "portrait" but no face was detected (dark, turned or
+    partly hidden head): estimate the head from the subject matte — the top slice of the
+    subject's bounding box, centred on the mass there. Returns None when the matte does not
+    look like a standing/sitting person (tiny, or its top is wider than a head would be)."""
+    h, w = alpha.shape[:2]
+    ys, xs = np.where(alpha > 0.5)
+    if ys.size < 0.01 * h * w:
+        return None
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    bh, bw = y1 - y0 + 1, x1 - x0 + 1
+    if bh < 0.25 * h:
+        return None
+    band = alpha[y0:y0 + max(4, int(0.12 * bh)), x0:x1 + 1] > 0.5
+    bx = np.where(band.any(axis=0))[0]
+    if bx.size == 0:
+        return None
+    band_w = bx.max() - bx.min() + 1
+    if band_w > 0.45 * bw and bw > 0.5 * bh:      # a wide top (arms up / not a head): do not guess
+        return None
+    cx = x0 + float(bx.mean())
+    fw = 0.11 * bh
+    fx, fy = cx - fw / 2, y0 + 0.02 * bh
+    return Face(fx, fy, fw, fw,
+                right_eye=(fx + 0.72 * fw, fy + 0.38 * fw), left_eye=(fx + 0.28 * fw, fy + 0.38 * fw),
+                mouth_right=(fx + 0.65 * fw, fy + 0.75 * fw), mouth_left=(fx + 0.35 * fw, fy + 0.75 * fw),
+                synthetic=True)
 
 
 def _foreground_faces(faces: list[Face], subject: np.ndarray | None,
@@ -2390,6 +2420,8 @@ def _qa_metrics(img: np.ndarray, alpha: np.ndarray | None, skin: np.ndarray,
     flags: list[str] = []
     if is_portrait and not faces:
         flags.append("no face found")
+    elif any(getattr(f, "synthetic", False) for f in faces):
+        flags.append("face estimated from silhouette")
     if faces and skin.max() > 0.05:
         sk = cv2.resize(skin, (lum.shape[1], lum.shape[0])) > 0.5
         if sk.any():
@@ -2526,7 +2558,7 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
     need_faces = wants_face_work or wants_auto_skin
     faces = _detect_faces(img) if need_faces else []
     if wants_face_work and not faces:
-        log.warning("Analysis says portrait but no face detected — skipping face retouch")
+        log.info("Analysis says portrait but no face detected — trying the subject matte")
 
     # Subject matte first: face-work needs it too, so body skin (arms/shoulders) is tone-matched
     # to the face. In practice portraits already trigger it (hair enhancement is on by default).
@@ -2538,6 +2570,11 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
     # people entirely, then tag each kept face's gender so the women-only ops (lip enhancement,
     # cheek blush) skip men. Everything downstream iterates `faces`, so this single filter scopes
     # every per-face op at once.
+    if wants_face_work and not faces and alpha is not None:
+        head = _head_from_matte(alpha)
+        if head is not None:
+            faces = [head]
+            log.info("no face detected but the analysis says portrait — estimated the head from the matte")
     female_faces = faces
     if faces:
         detected = len(faces)
@@ -2547,7 +2584,8 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
         # dark low-key faces (it flipped one woman between 0.00 and 1.00 male across a shoot)
         forced = str(rp.get("gender") or "").strip().lower()
         for f in faces:
-            f.gender = forced if forced in ("female", "male") else _classify_gender(bgr_u8, f, img.shape[:2])
+            f.gender = (forced if forced in ("female", "male")
+                        else "unknown" if f.synthetic else _classify_gender(bgr_u8, f, img.shape[:2]))
         female_faces = [f for f in faces if f.gender != "male"]
         log.info("faces: %d detected -> %d foreground [%s]", detected, len(faces),
                  ", ".join(f.gender for f in faces) or "none")

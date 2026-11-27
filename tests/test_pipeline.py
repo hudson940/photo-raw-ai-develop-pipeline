@@ -295,5 +295,25 @@ class ProxyGenerative(unittest.TestCase):   # 2.8
             CONFIG.__dict__["comfyui_url"] = old
 
 
+class HeadFallback(unittest.TestCase):      # 3.3
+    def test_head_estimated_from_silhouette(self):
+        a = np.zeros((600, 400), np.float32)
+        cv2.circle(a, (200, 90), 40, 1.0, -1)                      # head
+        cv2.rectangle(a, (150, 130), (250, 520), 1.0, -1)          # torso/legs
+        f = R._head_from_matte(a)
+        self.assertIsNotNone(f)
+        self.assertTrue(f.synthetic)
+        self.assertLess(abs((f.x + f.w / 2) - 200), 25)
+        self.assertLess(f.y, 130)
+
+    def test_no_guess_for_tiny_or_wide_top(self):
+        tiny = np.zeros((600, 400), np.float32)
+        cv2.circle(tiny, (200, 300), 15, 1.0, -1)
+        self.assertIsNone(R._head_from_matte(tiny))
+        wide = np.zeros((600, 400), np.float32)
+        cv2.rectangle(wide, (20, 100), (380, 500), 1.0, -1)        # arms-out blob, top as wide as the body
+        self.assertIsNone(R._head_from_matte(wide))
+
+
 if __name__ == "__main__":
     unittest.main()
