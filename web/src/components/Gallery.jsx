@@ -38,6 +38,8 @@ function Card({ p, app, onToggle }) {
   const inDecision = app.decisionMode;
   const d = inDecision ? app.decisionOf(p) : null;
   const notsel = !SHARE && !app.albumView && p.selected === 0;
+  const unanalyzed = !SHARE && p.has_analysis && p.analysis_source === "default"
+    ? <span className="qbadge" title="rendered with placeholder defaults — the AI never analysed this photo">⚠ not analysed</span> : null;
   const qbadge = !SHARE && p.quality_flags && p.quality_flags.length
     ? <span className="qbadge" title={p.quality_reason || ""}>⚠ {p.quality_flags[0]}</span> : null;
 
@@ -56,7 +58,7 @@ function Card({ p, app, onToggle }) {
         <span className="id">#{p.id}</span>
         <span className="name" title={p.scene || p.filename}>{p.filename}</span>
         {p.is_portrait && <span title="portrait">👤</span>}
-        {qbadge}
+        {qbadge}{unanalyzed}
         {SHARE ? (
           <span className="decide">
             <button className={"sel" + (d === 1 ? " on" : "")} title="keep"

@@ -153,7 +153,7 @@ def process_one(conn: sqlite3.Connection, client: anthropic.Anthropic,
                 db.set_state(
                     conn, photo_id, "review",
                     preview_path=str(preview_path),
-                    analysis_json=analysis_json,
+                    analysis_json=analysis_json, analysis_source="ai",
                     confidence=result.confidence,
                     error=f"confidence {result.confidence:.2f} < threshold {CONFIG.confidence_threshold}",
                 )
@@ -163,7 +163,7 @@ def process_one(conn: sqlite3.Connection, client: anthropic.Anthropic,
             db.set_state(
                 conn, photo_id, "analyzed",
                 preview_path=str(preview_path),
-                analysis_json=analysis_json,
+                analysis_json=analysis_json, analysis_source="ai",
                 confidence=result.confidence,
                 error=None,
             )

@@ -195,6 +195,9 @@ _MIGRATIONS = {
     "selected": "ALTER TABLE photos ADD COLUMN selected INTEGER",
     "deliver": "ALTER TABLE photos ADD COLUMN deliver TEXT",
     "raw_removed": "ALTER TABLE photos ADD COLUMN raw_removed INTEGER",
+    # who produced analysis_json: 'ai' (vision model), 'shoot' (inherited from a shoot
+    # representative), 'default' (neutral placeholder, never analysed), 'override'
+    "analysis_source": "ALTER TABLE photos ADD COLUMN analysis_source TEXT",
 }
 
 
@@ -204,6 +207,9 @@ def _migrate(conn: Conn) -> None:
         for col, ddl in _MIGRATIONS.items():
             if col not in have:
                 conn.execute(ddl)
+        # one-off backfill: placeholders have no confidence
+        conn.execute("UPDATE photos SET analysis_source = CASE WHEN confidence IS NULL THEN 'default' ELSE 'ai' END"
+                     " WHERE analysis_source IS NULL AND analysis_json IS NOT NULL")
         # index on owner only after the column is guaranteed to exist
         conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_owner ON photos(owner)")
 

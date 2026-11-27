@@ -81,14 +81,16 @@ _DEFAULT_ANALYSIS = {
 
 def _list_photos(conn) -> None:
     rows = conn.execute(
-        "SELECT id, filename, state, confidence FROM photos ORDER BY id"
+        "SELECT id, filename, state, confidence, analysis_source FROM photos ORDER BY id"
     ).fetchall()
     if not rows:
         print("Queue is empty.")
         return
     for r in rows:
         conf = f"{r['confidence']:.2f}" if r["confidence"] is not None else "  - "
-        print(f"  #{r['id']:<4} {r['state']:<10} conf={conf}  {r['filename']}")
+        src = r["analysis_source"] or "-"
+        flag = "  <-- NOT ANALYSED (placeholder defaults)" if src == "default" else ""
+        print(f"  #{r['id']:<4} {r['state']:<10} conf={conf} src={src:<7} {r['filename']}{flag}")
 
 
 def _find_tiff(row) -> Path | None:
@@ -336,9 +338,12 @@ def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
     with conn:
         # a published render means the photo is done — promote quality-gate rejects / review /
         # previewed out of their holding state (and bump updated_at so the gallery refreshes)
+        # a fresh AI analysis is 'ai'; rescuing a never-analysed photo with the neutral default
+        # is flagged 'default' so it shows as "not analysed" instead of looking finished
+        source = "ai" if args.reanalyze else (None if row["analysis_json"] else "default")
         conn.execute("UPDATE photos SET analysis_json = ?, confidence = ?, state = 'done',"
-                     " updated_at = ? WHERE id = ?",
-                     (analysis_json, analysis.get("confidence"), time.time(), row["id"]))
+                     " analysis_source = COALESCE(?, analysis_source), updated_at = ? WHERE id = ?",
+                     (analysis_json, analysis.get("confidence"), source, time.time(), row["id"]))
     return out_path
 
 
