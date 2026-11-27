@@ -291,7 +291,7 @@ def _dump_mask(conn, photo_id: int) -> None:
     print(f"#{photo_id} -> {path}  (skin selection = {100 * cov:.0f}% of frame)")
 
 
-def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
+def _process_photo(conn, photo_id: int, args, overrides: dict | None, pre=None) -> Path:
     """Render one photo, applying overrides. Raises on any problem so a batch can continue."""
     timing.begin()
     row = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
@@ -299,7 +299,11 @@ def _process_photo(conn, photo_id: int, args, overrides: dict | None) -> Path:
         raise RuntimeError(f"#{photo_id} not in the queue")
 
     if args.reanalyze:
-        analysis = _reanalyze(row)
+        if pre is not None:          # analysed in the background while the previous photo rendered
+            with timing.stage("analysis"):       # only the time spent *waiting* shows up here
+                analysis = pre.result()
+        else:
+            analysis = _reanalyze(row)
     elif not row["analysis_json"]:
         # Quality-gate–rejected (or not-yet-analyzed) photos have no analysis. Rather than
         # error, rerun them with a neutral default develop (bypassing the gate) so the user
@@ -364,6 +368,9 @@ def main() -> None:
     add_override_args(p)
     p.add_argument("--reanalyze", action="store_true",
                    help="re-run the AI vision analysis before rendering")
+    p.add_argument("--no-prefetch", action="store_true",
+                   help="with --reanalyze on several photos: don't overlap the next photo's AI analysis "
+                        "with the current render (default overlaps them)")
     p.add_argument("--from-raw", action="store_true",
                    help="re-develop the RAW before retouching (instead of reusing the TIFF)")
     args = p.parse_args()
@@ -400,16 +407,29 @@ def main() -> None:
 
     overrides = overrides_from_args(args)
     total, done = len(ids), 0
+    # Pipelining: the vision model (GPU/LM Studio) and develop/retouch (CPU) use different
+    # hardware, so analyse photo N+1 while photo N renders. One analysis worker keeps the
+    # model calls serial; renders stay serial too (retouch keeps module state).
+    pre_by_id, pool = {}, None
+    if args.reanalyze and total > 1 and not args.no_prefetch:
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="analyze")
+        for pid in ids:
+            row = conn.execute("SELECT * FROM photos WHERE id = ?", (pid,)).fetchone()
+            if row is not None:
+                pre_by_id[pid] = pool.submit(_reanalyze, row)
     for n, pid in enumerate(ids, 1):
         if total > 1:
             log.info("[%d/%d] photo #%d", n, total, pid)
         try:
-            out_path = _process_photo(conn, pid, args, overrides)
+            out_path = _process_photo(conn, pid, args, overrides, pre_by_id.get(pid))
             done += 1
             print(f"#{pid} -> {out_path}")
         except Exception as exc:
             log.error("#%d skipped: %s", pid, exc)
 
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
     print(f"\nDone: {done}/{total} photo(s)")
 
 
