@@ -87,6 +87,10 @@ class Config:
     escalation_api_key_env: str = os.environ.get("PIPELINE_ESCALATION_API_KEY_ENV", "")
     escalation_min_confidence: float = float(os.environ.get("PIPELINE_ESCALATION_MIN_CONFIDENCE", "0.6"))
     escalation_monthly_cap: int = int(os.environ.get("PIPELINE_ESCALATION_MONTHLY_CAP", "200"))
+    # onnxruntime providers for the rembg matte, comma-separated, first available wins, CPU is
+    # always the fallback. Measured here (1.7): only CPU is installed in onnxruntime 1.27 (no ROCm /
+    # MIGraphX build), so "cpu" is the only working value today; torch+ROCm itself works on the GPU.
+    ort_provider: str = os.environ.get("PIPELINE_ORT_PROVIDER", "cpu")
     proxy_long_edge: int = int(os.environ.get("PIPELINE_PROXY_LONG_EDGE", "2048"))
     # Big enough that a local reasoning model (Qwen3-VL etc.) can "think" and still answer.
     canary_max_tokens: int = int(os.environ.get("PIPELINE_CANARY_MAX_TOKENS", "1024"))

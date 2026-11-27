@@ -366,6 +366,30 @@ def _solidify_alpha(alpha: np.ndarray) -> np.ndarray:
     return np.clip(np.maximum(alpha, interior.astype(np.float32) / 255.0), 0, 1)
 
 
+_PROVIDER_NAMES = {"cpu": "CPUExecutionProvider", "rocm": "ROCMExecutionProvider",
+                   "migraphx": "MIGraphXExecutionProvider", "cuda": "CUDAExecutionProvider"}
+
+
+def _ort_providers() -> list[str]:
+    """CONFIG.ort_provider -> onnxruntime provider list, only providers that are installed,
+    CPU always last as the fallback."""
+    try:
+        import onnxruntime as ort
+        have = set(ort.get_available_providers())
+    except Exception:    # noqa: BLE001
+        return ["CPUExecutionProvider"]
+    out = []
+    for name in (CONFIG.ort_provider or "cpu").lower().replace(" ", "").split(","):
+        prov = _PROVIDER_NAMES.get(name, name)
+        if prov in have and prov not in out:
+            out.append(prov)
+        elif name not in ("cpu", ""):
+            log.warning("onnxruntime provider %r is not available here (have %s) — falling back", name, sorted(have))
+    if "CPUExecutionProvider" not in out:
+        out.append("CPUExecutionProvider")
+    return out
+
+
 def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
     """Subject (person) alpha matte from rembg, full-res float in [0, 1]."""
     try:
@@ -395,7 +419,7 @@ def _subject_alpha(img: np.ndarray) -> np.ndarray | None:
                 log.warning("rembg not installed — background/clothing ops skipped")
                 return None
             if model not in _rembg_sessions:
-                _rembg_sessions[model] = new_session(model)
+                _rembg_sessions[model] = new_session(model, providers=_ort_providers())
             cut = remove(Image.fromarray(small8), session=_rembg_sessions[model])
             a8 = np.array(cut.split()[-1])
             try:

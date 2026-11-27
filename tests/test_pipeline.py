@@ -107,7 +107,7 @@ class MatteCache(unittest.TestCase):        # 1.2
             a = Image.new("L", pil.size, 255)
             return _Out(Image.merge("RGBA", (a, a, a, a)))
 
-        fake = types.SimpleNamespace(new_session=lambda name: name, remove=fake_remove)
+        fake = types.SimpleNamespace(new_session=lambda name, **kw: name, remove=fake_remove)
         old_root = CONFIG.root
         sys.modules["rembg"] = fake
         with tempfile.TemporaryDirectory() as d:
@@ -243,6 +243,18 @@ class PostRenderQA(unittest.TestCase):      # 2.9
         img[face > 0] = 1.0
         self.assertIn("skin clipped", R._qa_metrics(img, alpha, face, [f], True)["flags"])
         self.assertIn("no face found", R._qa_metrics(img, alpha, np.zeros_like(face), [], True)["flags"])
+
+
+class OrtProvider(unittest.TestCase):       # 1.7
+    def test_unavailable_provider_falls_back_to_cpu(self):
+        old = CONFIG.ort_provider
+        try:
+            CONFIG.__dict__["ort_provider"] = "rocm,cuda"
+            self.assertEqual(R._ort_providers()[-1], "CPUExecutionProvider")
+            CONFIG.__dict__["ort_provider"] = "cpu"
+            self.assertEqual(R._ort_providers(), ["CPUExecutionProvider"])
+        finally:
+            CONFIG.__dict__["ort_provider"] = old
 
 
 if __name__ == "__main__":
