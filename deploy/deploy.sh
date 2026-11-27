@@ -38,6 +38,7 @@ rsync -az --delete --timeout=90 -e "ssh ${SSH_OPTS[*]}" \
   --exclude 'models/gender_net.caffemodel' \
   --exclude 'docker-compose.override.yml' \
   --exclude 'keycloak/realm-photoraw.json' \
+  --exclude 'env/' --exclude 'data.db*' --exclude 'start_ui.sh' --exclude '*.token' \
   ./ "$HOST:$DIR/"
 
 if [[ "$SYNC_DATA" == 1 ]]; then
