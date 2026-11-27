@@ -319,7 +319,6 @@ def develop(raw_path: Path, analysis_json: str, output_dir: Path, use_cache: boo
             os.link(cfile, dest)
         except OSError:
             shutil.copy2(cfile, dest)
-        os.utime(cfile)
         log.info("develop cache hit (%s)", cfile.name)
         return dest
     out = _develop(raw_path, analysis_json, output_dir)

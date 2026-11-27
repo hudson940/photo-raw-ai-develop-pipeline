@@ -315,5 +315,31 @@ class HeadFallback(unittest.TestCase):      # 3.3
         self.assertIsNone(R._head_from_matte(wide))
 
 
+class PrepareCache(unittest.TestCase):      # 1.5
+    def test_heavy_stage_runs_once_for_identical_inputs(self):
+        import tifffile
+        calls = []
+        orig_faces, orig_alpha = R._detect_faces, R._subject_alpha
+        R._detect_faces = lambda img: calls.append("faces") or []
+        R._subject_alpha = lambda img: calls.append("matte") or np.ones(img.shape[:2], np.float32)
+        R._PREP_CACHE.clear()
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                t = Path(d) / "a.tiff"
+                tifffile.imwrite(str(t), (np.random.RandomState(0).rand(64, 48, 3) * 65535).astype(np.uint16))
+                args = ({"is_portrait": True}, {}, False, True, False, True)
+                a = R._prepare(t, *args)
+                n1 = len(calls)
+                b = R._prepare(t, *args)
+                self.assertEqual(len(calls), n1, "second identical prepare must not redo faces/matte")
+                b.img[:] = 0                                            # callers may mutate their copy
+                self.assertGreater(float(R._prepare(t, *args).img.max()), 0.0)
+                R._prepare(t, {"is_portrait": True, "gender": "female"}, {}, False, True, False, True)
+                self.assertGreater(len(calls), n1, "a changed gender must re-prepare")
+        finally:
+            R._detect_faces, R._subject_alpha = orig_faces, orig_alpha
+            R._PREP_CACHE.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

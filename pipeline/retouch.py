@@ -2480,6 +2480,114 @@ def retouch(tiff_path: Path, analysis_json: str, photo_id: int | None = None,
         _PROXY = False
 
 
+_PREP_CACHE: dict = {}     # key -> _Prepared (small renders only; bounded below)
+
+
+@dataclass
+class _Prepared:
+    """The heavy, parameter-independent part of a retouch: the loaded (and erased) image, the
+    detected faces, the subject matte and the skin masks. Reused while the developed image and
+    the settings that shape these (erase, gender, which masks are needed) are unchanged."""
+    img: np.ndarray
+    faces: list
+    female_faces: list
+    alpha: np.ndarray | None
+    skin_tone: np.ndarray
+    skin: np.ndarray
+    female_skin: np.ndarray
+    erased: np.ndarray | None
+
+
+def _prepare(tiff_path: Path, rp: dict, erase: dict, wants_erase: bool, wants_face_work: bool,
+             wants_auto_skin: bool, need_alpha: bool) -> _Prepared:
+    """Stage A of retouch (heavy): load, erase, faces, matte, gender, skin masks. Cached in
+    process for small renders (the interactive editor), so a slider change only runs stage B."""
+    st = Path(tiff_path).stat()
+    key = (str(tiff_path), st.st_mtime_ns, st.st_size, _PROXY, bool(wants_erase), json.dumps(erase, sort_keys=True),
+           str(rp.get("gender") or ""), bool(wants_face_work), bool(wants_auto_skin), bool(need_alpha),
+           _MATTE_TAG or _LAYER_ID or "")
+    hit = _PREP_CACHE.get(key)
+    if hit is not None:
+        global _ERASED
+        _ERASED = hit.erased
+        log.info("prepare cache hit")
+        return _Prepared(hit.img.copy(), hit.faces, hit.female_faces, hit.alpha, hit.skin_tone, hit.skin,
+                         hit.female_skin, hit.erased)
+    img = _load_image(tiff_path)
+
+    # erase first: every later op (subject matte, masks, exposure) must see the
+    # cleaned frame, not the removed object
+    if wants_erase:
+        erase_mask = _load_erase_mask(erase.get("mask", ""), img.shape[:2])
+        if erase_mask is not None and erase.get("protect_subject"):
+            # a loose brush often clips the subject (feet on a floor being replaced): never
+            # regenerate the subject itself, only what was painted around it
+            keep = cv2.GaussianBlur((_subject_alpha(img) > 0.3).astype(np.float32), (0, 0), 2)
+            erase_mask = np.clip(erase_mask - keep, 0, 1)
+            log.info("erase: subject protected from the fill")
+        if erase_mask is not None:
+            img = _erase_regions(img, erase_mask, erase.get("method", "content-aware"),
+                                 erase.get("prompt", ""))
+            _ERASED = cv2.GaussianBlur((erase_mask > 0.5).astype(np.float32), (0, 0), 3)
+            log.info("Erased %.1f%% of the frame (%s)", 100 * float((erase_mask > 0.5).mean()),
+                     erase.get("method", "content-aware"))
+
+    need_faces = wants_face_work or wants_auto_skin
+    faces = _detect_faces(img) if need_faces else []
+    if wants_face_work and not faces:
+        log.info("Analysis says portrait but no face detected — trying the subject matte")
+
+    # Subject matte first: face-work needs it too, so body skin (arms/shoulders) is tone-matched
+    # to the face. In practice portraits already trigger it (hair enhancement is on by default).
+    alpha = _subject_alpha(img) if (need_alpha or wants_face_work) else None
+
+    # Scope face retouch to the FIRST-PLANE subject and by gender: drop background/second-plane
+    # people entirely, then tag each kept face's gender so the women-only ops (lip enhancement,
+    # cheek blush) skip men. Everything downstream iterates `faces`, so this single filter scopes
+    # every per-face op at once.
+    if wants_face_work and not faces and alpha is not None:
+        head = _head_from_matte(alpha)
+        if head is not None:
+            faces = [head]
+            log.info("no face detected but the analysis says portrait — estimated the head from the matte")
+    female_faces = faces
+    if faces:
+        detected = len(faces)
+        faces = _foreground_faces(faces, alpha, img.shape)
+        bgr_u8 = (np.clip(img, 0, 1) * 255).astype(np.uint8)[..., ::-1]
+        # explicit operator/vision-model gender beats the classifier, which is unreliable on
+        # dark low-key faces (it flipped one woman between 0.00 and 1.00 male across a shoot)
+        forced = str(rp.get("gender") or "").strip().lower()
+        for f in faces:
+            f.gender = (forced if forced in ("female", "male")
+                        else "unknown" if f.synthetic else _classify_gender(bgr_u8, f, img.shape[:2]))
+        female_faces = [f for f in faces if f.gender != "male"]
+        log.info("faces: %d detected -> %d foreground [%s]", detected, len(faces),
+                 ", ".join(f.gender for f in faces) or "none")
+
+    # skin_tone = ALL skin incl. eyes/lips (tone correction reaches the whole face evenly);
+    # skin = the same with eyes/lips removed, for ops that must not blur/clone those features.
+    skin_tone = _skin_mask(img, faces, alpha) if faces else np.zeros(img.shape[:2], np.float32)
+    skin = (np.clip(skin_tone * (1.0 - _feature_exclusion(img.shape, faces, max(f.w for f in faces))), 0, 1)
+            if faces else skin_tone)
+    # skin of the women only (for the cheek-blush flush); reuse skin_tone when everyone is female
+    # so there's no extra work in the common single-subject case.
+    if not female_faces:
+        female_skin = np.zeros(img.shape[:2], np.float32)
+    elif len(female_faces) == len(faces):
+        female_skin = skin_tone
+    else:
+        female_skin = _skin_mask(img, female_faces, alpha)
+
+
+    prep = _Prepared(img, faces, female_faces, alpha, skin_tone, skin, female_skin, _ERASED)
+    if img.shape[0] * img.shape[1] <= 8_000_000:          # bounded memory: small renders only
+        if len(_PREP_CACHE) >= 2:
+            _PREP_CACHE.pop(next(iter(_PREP_CACHE)))
+        _PREP_CACHE[key] = _Prepared(img.copy(), faces, female_faces, alpha, skin_tone, skin, female_skin, _ERASED)
+    return prep
+
+
 def _retouch(tiff_path: Path, analysis_json: str) -> Path:
     analysis = json.loads(analysis_json)
     rp = analysis.get("retouch", {})
@@ -2535,74 +2643,11 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
         return tiff_path
 
     mult = _INTENSITY.get(rp.get("intensity", "natural"), 1.0)
-    img = _load_image(tiff_path)
-
-    # erase first: every later op (subject matte, masks, exposure) must see the
-    # cleaned frame, not the removed object
-    if wants_erase:
-        erase_mask = _load_erase_mask(erase.get("mask", ""), img.shape[:2])
-        if erase_mask is not None and erase.get("protect_subject"):
-            # a loose brush often clips the subject (feet on a floor being replaced): never
-            # regenerate the subject itself, only what was painted around it
-            keep = cv2.GaussianBlur((_subject_alpha(img) > 0.3).astype(np.float32), (0, 0), 2)
-            erase_mask = np.clip(erase_mask - keep, 0, 1)
-            log.info("erase: subject protected from the fill")
-        if erase_mask is not None:
-            img = _erase_regions(img, erase_mask, erase.get("method", "content-aware"),
-                                 erase.get("prompt", ""))
-            global _ERASED
-            _ERASED = cv2.GaussianBlur((erase_mask > 0.5).astype(np.float32), (0, 0), 3)
-            log.info("Erased %.1f%% of the frame (%s)", 100 * float((erase_mask > 0.5).mean()),
-                     erase.get("method", "content-aware"))
-
-    need_faces = wants_face_work or wants_auto_skin
-    faces = _detect_faces(img) if need_faces else []
-    if wants_face_work and not faces:
-        log.info("Analysis says portrait but no face detected — trying the subject matte")
-
-    # Subject matte first: face-work needs it too, so body skin (arms/shoulders) is tone-matched
-    # to the face. In practice portraits already trigger it (hair enhancement is on by default).
-    alpha = _subject_alpha(img) if (wants_bg or wants_cloth or wants_hair
-                                    or wants_subject_exp or wants_bg_exp
-                                    or wants_auto_subject or wants_face_work) else None
-
-    # Scope face retouch to the FIRST-PLANE subject and by gender: drop background/second-plane
-    # people entirely, then tag each kept face's gender so the women-only ops (lip enhancement,
-    # cheek blush) skip men. Everything downstream iterates `faces`, so this single filter scopes
-    # every per-face op at once.
-    if wants_face_work and not faces and alpha is not None:
-        head = _head_from_matte(alpha)
-        if head is not None:
-            faces = [head]
-            log.info("no face detected but the analysis says portrait — estimated the head from the matte")
-    female_faces = faces
-    if faces:
-        detected = len(faces)
-        faces = _foreground_faces(faces, alpha, img.shape)
-        bgr_u8 = (np.clip(img, 0, 1) * 255).astype(np.uint8)[..., ::-1]
-        # explicit operator/vision-model gender beats the classifier, which is unreliable on
-        # dark low-key faces (it flipped one woman between 0.00 and 1.00 male across a shoot)
-        forced = str(rp.get("gender") or "").strip().lower()
-        for f in faces:
-            f.gender = (forced if forced in ("female", "male")
-                        else "unknown" if f.synthetic else _classify_gender(bgr_u8, f, img.shape[:2]))
-        female_faces = [f for f in faces if f.gender != "male"]
-        log.info("faces: %d detected -> %d foreground [%s]", detected, len(faces),
-                 ", ".join(f.gender for f in faces) or "none")
-
-    # skin_tone = ALL skin incl. eyes/lips (tone correction reaches the whole face evenly);
-    # skin = the same with eyes/lips removed, for ops that must not blur/clone those features.
-    skin_tone = _skin_mask(img, faces, alpha) if faces else np.zeros(img.shape[:2], np.float32)
-    skin = (np.clip(skin_tone * (1.0 - _feature_exclusion(img.shape, faces, max(f.w for f in faces))), 0, 1)
-            if faces else skin_tone)
-    # skin of the women only (for the cheek-blush flush); reuse skin_tone when everyone is female
-    # so there's no extra work in the common single-subject case.
-    if not female_faces:
-        female_skin = np.zeros(img.shape[:2], np.float32)
-    elif len(female_faces) == len(faces):
-        female_skin = skin_tone
-    else:
-        female_skin = _skin_mask(img, female_faces, alpha)
+    prep = _prepare(tiff_path, rp, erase, wants_erase, wants_face_work, wants_auto_skin,
+                    bool(wants_bg or wants_cloth or wants_hair or wants_subject_exp or wants_bg_exp
+                         or wants_auto_subject))
+    img, faces, female_faces, alpha = prep.img, prep.faces, prep.female_faces, prep.alpha
+    skin_tone, skin, female_skin = prep.skin_tone, prep.skin, prep.female_skin
 
     # exposure first (subject then background), so later ops work on corrected tones.
     # An explicit subject_exposure / auto-levels wins; otherwise meter the face (deterministic).
