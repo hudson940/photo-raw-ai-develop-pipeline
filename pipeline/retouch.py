@@ -522,6 +522,47 @@ def _soften_skin(img: np.ndarray, skin: np.ndarray, strength: float,
     return img * (1 - m) + softened * m
 
 
+
+def _smooth_body(img: np.ndarray, skin: np.ndarray, faces: list[Face], strength: float,
+                 face_w: float) -> np.ndarray:
+    """Smooth body skin (legs, arms) — cellulite dimples and uneven bumps — away from the face.
+
+    Cellulite is a MID-frequency light/shadow ripple (a few % of the face width), coarser than
+    the pores _soften_skin handles, finer than the limb's shape. Isolate that band with a
+    difference of Gaussians computed by normalized convolution INSIDE the body-skin mask (so
+    the dark background never bleeds in at the leg's outline), and attenuate it by strength.
+    Coarse shading (the limb's roundness) and the finest texture are kept, so the skin stays
+    real, never plastic. Face/neck excluded; the mask edge is feathered."""
+    if strength <= 0.01 or skin.max() < 0.01:
+        return img
+    s = min(max(strength, 0.0), 1.0)
+    h, w = img.shape[:2]
+    body = skin.astype(np.float32).copy()
+    for f in faces:                       # keep the face/neck out: _soften_skin owns it
+        cx, cy = f.x + f.w / 2, f.y + f.h / 2
+        cv2.ellipse(body, (int(cx), int(cy + f.h * 0.35)), (int(f.w * 1.1), int(f.h * 1.5)),
+                    0, 0, 360, 0, -1)
+    if body.max() < 0.01:
+        return img
+    # work at reduced resolution: the band is far coarser than a pixel
+    sc = min(1.0, 2000 / max(h, w))
+    small = cv2.resize(img, (max(1, int(w * sc)), max(1, int(h * sc))), interpolation=cv2.INTER_AREA)
+    m = cv2.resize(body, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_AREA)
+    fw = face_w * sc
+    s_lo, s_hi = max(1.0, fw * 0.015), max(3.0, fw * 0.22)
+    def nblur(x, sg):
+        num = cv2.GaussianBlur(x * m[..., None], (0, 0), sg)
+        den = np.maximum(cv2.GaussianBlur(m, (0, 0), sg), 1e-4)[..., None]
+        return num / den
+    band = nblur(small, s_lo) - nblur(small, s_hi)          # the dimple ripple
+    # mostly luminance: keep the skin's own colour variation
+    lum = band.mean(axis=2, keepdims=True)
+    band = 0.8 * lum + 0.2 * band
+    corr = cv2.resize(band, (w, h), interpolation=cv2.INTER_LINEAR)
+    mk = cv2.GaussianBlur(cv2.erode(body, np.ones((3, 3), np.uint8)), (0, 0), max(1.5, face_w * 0.01))
+    return np.clip(img - corr * (0.85 * s) * mk[..., None], 0, 1)
+
+
 def _tame_skin_highlights(img: np.ndarray, skin: np.ndarray, face_w: float,
                           strength: float) -> np.ndarray:
     """Recover overexposed / shiny skin: pull the brightest skin areas down toward the
@@ -691,31 +732,52 @@ def _reduce_dark_circles(img: np.ndarray, faces: list[Face], strength: float,
 
 
 def _reduce_dewlap(img: np.ndarray, faces: list[Face], strength: float) -> np.ndarray:
-    """Subtly reduce a dewlap / double chin by nudging the under-chin skin upward.
+    """Subtly reduce a dewlap / double chin by nudging the under-chin skin up toward the jaw.
 
-    A gentle localized 'liquify push': a smooth displacement field pulls the sagging
-    skin below the chin up toward the jawline. The pull is zero at the chin (a smooth
-    ramp, no seam), peaks just below it, and fades out sideways and downward — capped
-    at ~7% of face height so it never looks stretched or fake.
+    A gentle localized 'liquify push' along the face's own vertical axis (eyes -> mouth), so a
+    tilted head (laughing, looking up) is handled: the chin is placed from the landmarks
+    (mouth centre + ~0.9 x the eye->mouth distance), not from the face box, whose bottom edge
+    can sit on the neck. The pull is zero at the chin (smooth ramp, no seam), peaks just below
+    it, fades sideways and downward, and is capped at ~8% of face height.
     """
     if strength <= 0.01 or not faces:
         return img
     h, w = img.shape[:2]
-    map_x, map_y = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
-    disp = np.zeros((h, w), np.float32)
+    out = img
     for f in faces:
-        cx = (f.mouth_left[0] + f.mouth_right[0]) / 2.0
-        chin_y = f.y + f.h                     # ~ bottom of the face box (the chin)
-        center_y = chin_y + f.h * 0.14         # push strongest a little below the chin
-        sx, sy = f.w * 0.45, f.h * 0.20
-        amp = f.h * 0.07 * min(max(strength, 0.0), 1.0)
-        gx = np.exp(-((map_x - cx) ** 2) / (2.0 * sx * sx))
-        gy = np.exp(-((map_y - center_y) ** 2) / (2.0 * sy * sy))
-        ramp = np.clip((map_y - chin_y) / (f.h * 0.06), 0.0, 1.0)   # 0 at chin, smooth
-        disp = np.maximum(disp, amp * gx * gy * ramp)
-    map_y2 = map_y + disp                       # sample from below -> pulls skin up
-    return cv2.remap(img, map_x, map_y2, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-
+        eye = (np.array(f.left_eye, np.float32) + np.array(f.right_eye, np.float32)) / 2
+        mouth = (np.array(f.mouth_left, np.float32) + np.array(f.mouth_right, np.float32)) / 2
+        axis = mouth - eye
+        L = float(np.hypot(*axis))
+        if L < 2 or f.synthetic:
+            axis, L = np.array([0.0, 1.0], np.float32), f.h * 0.4
+            chin = np.array([mouth[0], f.y + f.h], np.float32)
+        else:
+            axis = axis / L
+            chin = mouth + axis * (0.9 * L)
+        perp = np.array([-axis[1], axis[0]], np.float32)
+        F = max(L / 0.4, 1.0)                                  # ~face height
+        sx, sy = 0.42 * F, 0.17 * F
+        amp = 0.08 * F * min(max(strength, 0.0), 1.0)
+        # work in a local ROI around the under-chin area
+        r = int(1.2 * F)
+        x0, x1 = max(0, int(chin[0] - r)), min(w, int(chin[0] + r))
+        y0, y1 = max(0, int(chin[1] - r // 2)), min(h, int(chin[1] + r))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        gx, gy = np.meshgrid(np.arange(x0, x1, dtype=np.float32), np.arange(y0, y1, dtype=np.float32))
+        dx, dy = gx - chin[0], gy - chin[1]
+        along = dx * axis[0] + dy * axis[1]                    # + = below the chin
+        across = dx * perp[0] + dy * perp[1]
+        ramp = np.clip(along / (0.05 * F), 0.0, 1.0)
+        mag = amp * np.exp(-across ** 2 / (2 * sx * sx)) * np.exp(-(along - 0.12 * F) ** 2 / (2 * sy * sy)) * ramp
+        # sample from further down the axis -> skin moves up toward the jaw
+        mx, my = gx + mag * axis[0], gy + mag * axis[1]
+        roi = cv2.remap(out, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if out is img:
+            out = img.copy()
+        out[y0:y1, x0:x1] = roi
+    return out
 
 # Healthy skin target per type, as a HUE ANGLE in CIELAB (degrees of atan2(b*, a*)) plus a target
 # chroma and the max hue rotation we'll allow. These are NATURAL skin-hue references (~55-58°, the
@@ -2040,6 +2102,37 @@ def _comfy_engine() -> str:
 
 def _comfy_inpaint(img: np.ndarray, regen: np.ndarray, prompt: str,
                   denoise: float = 1.0, engine: str | None = None) -> np.ndarray:
+    """Generative inpaint of `regen` (see _comfy_inpaint_frame), memory-bounded for FLUX.
+
+    FLUX's crop-and-stitch node works on the frame it is given; a full 26 MP render with a
+    tall mask made it ask for ~26 GB of VRAM on a 16 GB card (ComfyUI then returns no image).
+    So crop to the mask's bounding box plus context ourselves, cap that crop's long edge at
+    CONFIG.comfyui_flux_max_edge, inpaint it, and paste it back. Untouched pixels stay as is."""
+    flux = (engine or _comfy_engine()) == "flux"
+    h, w = img.shape[:2]
+    ys, xs = np.nonzero(regen > 0.01)
+    if not flux or ys.size == 0:
+        return _comfy_inpaint_frame(img, regen, prompt, denoise, engine)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+    ctx = max(int(0.35 * max(y1 - y0, x1 - x0)), int(0.06 * max(h, w)))   # surrounding context
+    y0, y1, x0, x1 = max(0, y0 - ctx), min(h, y1 + ctx), max(0, x0 - ctx), min(w, x1 + ctx)
+    crop, cmask = img[y0:y1, x0:x1], regen[y0:y1, x0:x1]
+    s = min(1.0, CONFIG.comfyui_flux_max_edge / max(crop.shape[:2]))
+    if s < 1.0:
+        sc = cv2.resize(crop, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        sm = cv2.resize(cmask, (sc.shape[1], sc.shape[0]), interpolation=cv2.INTER_LINEAR)
+    else:
+        sc, sm = crop, cmask
+    gen = _comfy_inpaint_frame(sc, sm, prompt, denoise, engine)
+    if s < 1.0:
+        gen = cv2.resize(gen, (crop.shape[1], crop.shape[0]), interpolation=cv2.INTER_LANCZOS4)
+    out = img.copy()
+    out[y0:y1, x0:x1] = gen
+    return out
+
+
+def _comfy_inpaint_frame(img: np.ndarray, regen: np.ndarray, prompt: str,
+                         denoise: float = 1.0, engine: str | None = None) -> np.ndarray:
     """Regenerate the regions where `regen` (float 0..1, 1 = regenerate) is set, via
     ComfyUI inpainting, and return the full-size result image. The caller decides how
     to composite it (background replace keeps the subject; erase keeps everything
@@ -2132,7 +2225,11 @@ def _comfy_inpaint(img: np.ndarray, regen: np.ndarray, prompt: str,
                 filename = node_output["images"][0]["filename"]
                 break
         if filename is None:
-            raise RetouchError("ComfyUI returned no output image")
+            why = ""
+            for m in (history.get("status") or {}).get("messages") or []:
+                if m and m[0] == "execution_error":
+                    why = f": {m[1].get('node_type')}: {str(m[1].get('exception_message', ''))[:200]}"
+            raise RetouchError("ComfyUI returned no output image" + why)
 
         resp = client.get(f"{base}/view",
                           params={"filename": filename, "subfolder": "", "type": "output"},
@@ -2352,6 +2449,87 @@ def _auto_background(img: np.ndarray, alpha: np.ndarray) -> tuple[str, str]:
     return action, color
 
 
+def _expand_black(img: np.ndarray, alpha: np.ndarray) -> np.ndarray | None:
+    """'expand' for a BLACK studio backdrop (the cloth detector can't find one: everything dark
+    is 'neutral'). Rebuilds the backdrop as clean black behind the subject: softboxes, tripods,
+    stands, wall corners and floor marks disappear.
+
+    Kept as shot: the subject matte plus *decor* — non-black blobs touching the subject
+    (bottle, cake, props), found by tone against the backdrop. Both are padded by
+    CONFIG.expand_pad (fraction of the long edge) so the fill never reaches the subject or the
+    decoration. Large bright things that touch the frame edge (softbox, curtains) are never
+    decor. The fill is the backdrop's own smooth light falloff + matched grain (deterministic:
+    no generative step on a black field). Returns None when the backdrop isn't dark."""
+    h, w = img.shape[:2]
+    s = 1024 / max(h, w)
+    sm = cv2.resize(img, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+    sh, sw = sm.shape[:2]
+    a = cv2.resize(alpha.astype(np.float32), (sw, sh), interpolation=cv2.INTER_AREA)
+    lum = cv2.GaussianBlur(0.2126 * sm[..., 0] + 0.7152 * sm[..., 1] + 0.0722 * sm[..., 2], (0, 0), 1.5)
+    subj = a > 0.2
+    if subj.all() or subj.mean() > 0.9:
+        return None
+    ring = cv2.dilate(subj.astype(np.uint8), _disk(max(3, int(0.12 * max(sh, sw))))) > 0
+    far = ~ring
+    base = float(np.median(lum[~subj]))
+    if base > 0.12 or not far.any():
+        return None                                   # not a dark backdrop
+    long_s = max(sh, sw)
+    # structure = clearly lighter than the backdrop floor
+    mad = float(np.median(np.abs(lum[~subj] - base)))
+    thr = base + max(0.045, 3.0 * mad)
+    cand = ((lum > thr) & ~subj).astype(np.uint8)
+    cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, _disk(2))
+    near = cv2.dilate(subj.astype(np.uint8), _disk(max(2, int(0.02 * long_s)))) > 0
+    n, lbl, st, _ = cv2.connectedComponentsWithStats(cand, connectivity=8)
+    decor = np.zeros((sh, sw), bool)
+    for i in range(1, n):
+        x, y, bw, bh, area = st[i]
+        if area < 0.0003 * sh * sw:
+            continue
+        comp = lbl == i
+        if not (comp & near).any():
+            continue                                  # not touching the subject: studio gear / wall
+        edge = x == 0 or y == 0 or x + bw >= sw or y + bh >= sh
+        if edge and bh > 0.25 * sh and area > 0.01 * sh * sw:
+            continue                                  # softbox / curtain / stand reaching the frame edge
+        decor |= comp
+    pad = max(2, int(CONFIG.expand_pad * long_s))
+    # decor gets the full extra margin; the subject only a thin one (a wider ring around the
+    # person would keep the old backdrop's light spill as a pale halo)
+    keep = (cv2.dilate(decor.astype(np.uint8), _disk(pad))
+            | cv2.dilate(subj.astype(np.uint8), _disk(max(1, pad // 3)))).astype(np.uint8)
+    log.info("expand(black): backdrop L=%.3f, decor %.1f%% of frame, pad %dpx",
+             base, 100 * decor.mean(), pad)
+    # the backdrop's own smooth falloff, sampled only from clean far-from-subject pixels
+    ok = ((keep == 0) & (lum < thr)).astype(np.float32)
+    ok = cv2.erode(ok, _disk(2))
+    out = np.empty_like(sm)
+    for sg in (long_s * 0.25,):
+        wsum = np.maximum(cv2.GaussianBlur(ok, (0, 0), sg), 1e-4)
+        for c in range(3):
+            out[..., c] = cv2.GaussianBlur(sm[..., c] * ok, (0, 0), sg) / wsum
+    # where no clean sample is anywhere near, fall back to the median backdrop colour
+    cover = cv2.GaussianBlur(ok, (0, 0), long_s * 0.25)[..., None]
+    med = np.array([np.median(sm[..., c][ok > 0]) for c in range(3)], np.float32) if ok.any() else sm.mean((0, 1))
+    out = out * np.clip(cover * 8, 0, 1) + med * (1 - np.clip(cover * 8, 0, 1))
+    bg = cv2.resize(out, (w, h), interpolation=cv2.INTER_CUBIC)
+    # grain matched to the real backdrop noise
+    g = cv2.cvtColor(np.clip(img, 0, 1).astype(np.float32), cv2.COLOR_RGB2GRAY)
+    hp = g - cv2.GaussianBlur(g, (0, 0), 1.2)
+    okf = cv2.resize(ok, (w, h), interpolation=cv2.INTER_NEAREST) > 0
+    sd = float(hp[okf].std()) if okf.sum() > 1000 else 0.0
+    if sd > 0:
+        rng = np.random.default_rng(0)
+        noise = cv2.GaussianBlur(rng.standard_normal((h, w)).astype(np.float32), (0, 0), 0.7)
+        bg = bg + (noise * sd * CONFIG.expand_grain)[..., None]
+    # protected mask: soft feather, never below the subject's own matte
+    k = cv2.resize(keep.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+    k = cv2.GaussianBlur(k, (0, 0), max(1.5, max(h, w) * 0.002))
+    k = np.maximum(np.clip(k, 0, 1), alpha.astype(np.float32))[..., None]
+    return np.clip(img * k + bg * (1 - k), 0, 1)
+
+
 def _apply_background(img: np.ndarray, action: str, prompt: str,
                       alpha: np.ndarray | None, color: str = "gray",
                       faces: list | None = None, backdrop_color: str = "auto") -> np.ndarray:
@@ -2376,6 +2554,10 @@ def _apply_background(img: np.ndarray, action: str, prompt: str,
                      "%.0f%%) -> keep", 100 * (bd.ring_frac if bd else 0),
                      100 * (bd.clipped_frac if bd else 0))
             return img
+        if action == "expand" and not auto:
+            black = _expand_black(img, alpha)
+            if black is not None:
+                return black
         recolor = None if (backdrop_color or "auto").lower() == "auto" else backdrop_color
         if action == "clean":
             out = _clean_backdrop(img, alpha, bd, recolor=recolor) if bd is not None else None
@@ -2601,6 +2783,7 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
     ))
     wants_face_work = rp.get("is_portrait", False) and (wants_hair or any((
         rp.get("skin_smoothing", 0) > 0.01,
+        rp.get("body_smoothing", 0) > 0.01,
         rp.get("remove_blemishes", False),
         rp.get("brighten_eyes", 0) > 0.01,
         rp.get("whiten_teeth", 0) > 0.01,
@@ -2670,6 +2853,7 @@ def _retouch(tiff_path: Path, analysis_json: str) -> Path:
         if rp.get("remove_blemishes", False):
             img = _remove_blemishes(img, skin, faces, 0.8 * mult)
         img = _soften_skin(img, skin, rp.get("skin_smoothing", 0) * mult, face_w)
+        img = _smooth_body(img, skin, faces, rp.get("body_smoothing", 0) * mult, face_w)
         img = _skin_tone_correction(img, skin_tone, rp.get("skin_tone_correction", 0) * mult,
                                     rp.get("skin_type", "auto"),
                                     rp.get("skin_warmth", CONFIG.skin_orange_warmth),
@@ -2721,5 +2905,5 @@ _timing.wrap(globals(), {
     "_find_backdrop": "retouch.backdrop", "_clean_backdrop": "retouch.bgclean",
     "_expand_backdrop": "retouch.bgexpand", "_reflective_floor": "retouch.floor",
     "_brighten_skin": "retouch.skinlift", "_skin_tone_correction": "retouch.skintone",
-    "_clothing_color_grade": "retouch.cloth", "_comfy_inpaint": "retouch.comfy",
+    "_clothing_color_grade": "retouch.cloth", "_smooth_body": "retouch.body", "_comfy_inpaint": "retouch.comfy",
 })

@@ -174,3 +174,43 @@ def make_preview(raw_path: Path) -> Path:
 
 from . import timing as _timing  # noqa: E402
 _timing.wrap(globals(), {"make_preview": "preview"})
+
+
+def match_camera_tone(img, raw_path: Path):
+    """Give a plain rawpy render the camera's own tone (the look other RAW editors show).
+
+    rawpy applies only a gamma, so shadow-heavy studio frames come out far darker than
+    the camera's embedded JPEG / Adobe-style rendering (which is also what the AI judges).
+    Histogram-match each channel to the embedded preview and apply that curve at full
+    size. Works on uint8 or float [0,1] buffers; histograms are geometry-independent, so
+    orientation/size of the preview don't matter. Returns img unchanged if no usable preview."""
+    import io
+    import numpy as np
+    exiftool = find_tool("exiftool")
+    if exiftool is None:
+        return img
+    try:
+        data = b""
+        for tag in EXIFTOOL_PREVIEW_TAGS[:2]:
+            out = subprocess.run([exiftool, "-b", f"-{tag}", str(raw_path)],
+                                 capture_output=True, timeout=60).stdout
+            if len(out) > 50_000:
+                data = out
+                break
+        if not data:
+            return img
+        ref = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
+        is_u8 = img.dtype == np.uint8
+        f = img.astype(np.float32) / 255.0 if is_u8 else img
+        small = np.clip(f[::4, ::4] * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        grid = np.arange(256, dtype=np.float32) / 255.0
+        out = np.empty_like(f)
+        for c in range(3):
+            s = np.bincount(small[..., c].ravel(), minlength=256).cumsum() / small[..., c].size
+            r = np.bincount(ref[..., c].ravel(), minlength=256).cumsum() / ref[..., c].size
+            lut = np.maximum.accumulate(np.interp(s, r, np.arange(256)) / 255.0).astype(np.float32)
+            out[..., c] = np.interp(f[..., c], grid, lut)
+        return np.clip(out * 255.0 + 0.5, 0, 255).astype(np.uint8) if is_u8 else out
+    except Exception as exc:
+        log.warning("camera tone match failed for %s: %s", raw_path.name, exc)
+        return img

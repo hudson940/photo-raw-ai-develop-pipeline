@@ -49,6 +49,7 @@ _DEFAULT_RETOUCH = {
     "skin_red": CONFIG.skin_red,
     "reduce_dark_circles": 0.0,
     "reduce_dewlap": 0.0,
+    "body_smoothing": 0.0,
     "brighten_eyes": 0.0,
     "iris_enhance": 0.0,
     "whiten_teeth": 0.0,
@@ -110,6 +111,7 @@ def _reproduce_command(photo_id: int, analysis: dict) -> str:
     for flag, key in (
         ("--skin", "skin_smoothing"), ("--skintone", "skin_tone_correction"),
         ("--darkcircles", "reduce_dark_circles"), ("--dewlap", "reduce_dewlap"),
+        ("--body-smooth", "body_smoothing"),
         ("--eyes", "brighten_eyes"), ("--iris", "iris_enhance"),
         ("--teeth", "whiten_teeth"), ("--tame-highlights", "tame_highlights"),
         ("--clothing", "clothing_contrast"),

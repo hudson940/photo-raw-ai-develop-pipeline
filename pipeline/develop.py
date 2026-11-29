@@ -260,7 +260,11 @@ def _decode_raw(raw_path: Path, max_edge: int = 0) -> np.ndarray | None:
     except Exception as exc:
         log.warning("rawpy failed for %s, trying darktable: %s", raw_path.name, exc)
         return None
-    return rgb.astype(np.float32) / 65535.0
+    out = rgb.astype(np.float32) / 65535.0
+    if CONFIG.camera_tone:
+        from .preview import match_camera_tone
+        out = match_camera_tone(out, raw_path)
+    return out
 
 
 def _decode_jpeg(path: Path) -> np.ndarray:
@@ -287,7 +291,7 @@ def _decode_jpeg(path: Path) -> np.ndarray:
 def _cache_key(raw_path: Path, dp: dict) -> str:
     st = raw_path.stat()
     blob = json.dumps({"dp": dp, "size": st.st_size, "mtime": int(st.st_mtime),
-                       "knee": CONFIG.highlight_rolloff_knee, "v": 1}, sort_keys=True, default=str)
+                       "knee": CONFIG.highlight_rolloff_knee, "v": 2, "ct": CONFIG.camera_tone}, sort_keys=True, default=str)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 

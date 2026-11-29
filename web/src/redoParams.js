@@ -24,6 +24,7 @@ export const SECTIONS = [
   ] },
   { id: "skin", title: "Skin", icon: "◉", hint: "Tone correction targets natural colour per skin type. Warmth / richness / red ride on tone correction.", params: [
     { g: "retouch", k: "skin_smoothing", label: "Skin smoothing", min: 0, max: 1, step: 0.05 },
+    { g: "retouch", k: "body_smoothing", label: "Body smoothing (legs/arms, cellulite)", min: 0, max: 1, step: 0.05 },
     { g: "retouch", k: "remove_blemishes", label: "Remove blemishes", type: "bool" },
     { g: "retouch", k: "skin_tone_correction", label: "Tone correction", min: 0, max: 1, step: 0.05 },
     { g: "retouch", k: "skin_type", label: "Skin type", type: "select", options: SKIN_TYPES },

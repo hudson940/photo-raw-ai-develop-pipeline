@@ -102,7 +102,7 @@ def _encode_variant(src: Path, preset: str) -> tuple[bytes, str]:
 
 # retouch float params the wizard may set -> allowed range
 _R_FLOAT = {
-    "skin_smoothing": (0, 1), "skin_tone_correction": (0, 1), "skin_warmth": (-1, 1),
+    "skin_smoothing": (0, 1), "body_smoothing": (0, 1), "skin_tone_correction": (0, 1), "skin_warmth": (-1, 1),
     "skin_saturation": (0.3, 2.0), "skin_luminance": (0, 1), "skin_red": (0, 1),
     "reduce_dark_circles": (0, 1), "reduce_dewlap": (0, 1), "brighten_eyes": (0, 1),
     "iris_enhance": (0, 1), "whiten_teeth": (0, 1), "lip_enhance": (0, 1),
@@ -112,7 +112,7 @@ _R_FLOAT = {
     "auto_skin_target": (0, 1), "auto_subject_target": (0, 1), "auto_background_target": (0, 1),
 }
 _FACE_KEYS = {
-    "skin_smoothing", "skin_tone_correction", "reduce_dark_circles", "reduce_dewlap",
+    "skin_smoothing", "body_smoothing", "skin_tone_correction", "reduce_dark_circles", "reduce_dewlap",
     "brighten_eyes", "iris_enhance", "whiten_teeth", "lip_enhance", "tame_highlights",
     "hair_texture", "hair_shimmer", "hair_defrizz", "skin_luminance",
 }
@@ -513,8 +513,9 @@ def _original_image(row) -> Path | None:
         else:
             import rawpy
             with rawpy.imread(str(raw)) as r:
-                im = Image.fromarray(r.postprocess(use_camera_wb=True, output_bps=8,
-                                                   no_auto_bright=False))
+                from .preview import match_camera_tone
+                im = Image.fromarray(match_camera_tone(
+                    r.postprocess(use_camera_wb=True, output_bps=8, no_auto_bright=False), raw))
         cache.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache.with_suffix(".tmp.jpg")
         im.convert("RGB").save(

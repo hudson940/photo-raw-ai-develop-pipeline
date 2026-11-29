@@ -74,6 +74,7 @@ class Config:
     # deterministic per-photo exposure meter (no AI): lifts/lowers the subject so the face core
     # sits at a sensible linear luminance. The VLM is told to leave subject_exposure at 0, so
     # without this low-key shoots came out too dark. gain < 1 keeps it a gentle correction.
+    camera_tone: bool = os.environ.get("PIPELINE_CAMERA_TONE", "1") not in ("0", "false", "no")  # match RAW decode to the camera preview tone
     auto_meter: bool = os.environ.get("PIPELINE_AUTO_METER", "1") not in ("0", "false", "no")
     auto_meter_target: float = float(os.environ.get("PIPELINE_AUTO_METER_TARGET", "0.20"))       # linear
     auto_meter_target_lowkey: float = float(os.environ.get("PIPELINE_AUTO_METER_TARGET_LOWKEY", "0.16"))
@@ -189,7 +190,13 @@ class Config:
     expand_grain: float = float(os.environ.get("PIPELINE_EXPAND_GRAIN", "1.0"))
     # 'expand' refines the extension over walls/softboxes/floor with ComfyUI inpainting (the
     # area is pre-filled deterministically; denoise only adds cloth realism). 0 = deterministic.
+    # extra margin (fraction of the long edge) the extension eats into the old cloth edge, so no
+    # sliver of softbox/tripod/wall glow survives at the cloth border; the subject and props
+    # (kept via the matte) are never touched by it.
+    expand_pad: float = float(os.environ.get("PIPELINE_EXPAND_PAD", "0.012"))
     expand_generative: bool = os.environ.get("PIPELINE_EXPAND_GENERATIVE", "1").lower() in ("1", "true", "yes")
+    # long-edge cap for the region sent to FLUX Fill (mask bbox + context); bigger OOMs a 16 GB GPU
+    comfyui_flux_max_edge: int = int(os.environ.get("PIPELINE_FLUX_MAX_EDGE", "2048"))
     expand_comfy_denoise: float = float(os.environ.get("PIPELINE_EXPAND_COMFY_DENOISE", "0.35"))
 
     # Authentication (operator UI). When KEYCLOAK_URL is set, the UI requires a login

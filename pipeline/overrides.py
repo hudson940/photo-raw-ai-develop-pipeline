@@ -14,6 +14,7 @@ from .config import CONFIG
 # retouch flag -> (dest, kind); kind "float" | "bool"; float flags also imply a portrait
 _RETOUCH_FLOAT_FLAGS = {
     "skin": "skin_smoothing",
+    "body_smooth": "body_smoothing",       # legs/arms: cellulite & uneven skin
     "skintone": "skin_tone_correction",
     "darkcircles": "reduce_dark_circles",
     "dewlap": "reduce_dewlap",
@@ -29,7 +30,7 @@ _RETOUCH_FLOAT_FLAGS = {
     "subject_exposure": "subject_exposure",        # EV stops, brightens only the subject
     "background_exposure": "background_exposure",   # EV stops, brightens only the background
 }
-_FACE_FLAGS = {"skin", "skintone", "darkcircles", "dewlap", "eyes", "iris", "teeth", "lips",
+_FACE_FLAGS = {"skin", "body_smooth", "skintone", "darkcircles", "dewlap", "eyes", "iris", "teeth", "lips",
                "tame_highlights", "hair", "hair_shimmer", "defrizz"}
 
 
@@ -63,6 +64,8 @@ def add_override_args(parser: argparse.ArgumentParser) -> None:
                    help="add a healthy red flush to the skin midtones/cheeks; 0 = none")
     g.add_argument("--darkcircles", type=float, metavar="0..1",
                    help="reduce under-eye dark circles / eye bags")
+    g.add_argument("--body-smooth", dest="body_smooth", type=float, metavar="0..1",
+                   help="smooth body skin (legs, arms): reduces cellulite / uneven bumps, face untouched")
     g.add_argument("--dewlap", type=float, metavar="0..1",
                    help="reduce a dewlap / double chin (subtle under-chin lift)")
     g.add_argument("--eyes", type=float, metavar="0..1", help="eye-white (sclera) brightening")
