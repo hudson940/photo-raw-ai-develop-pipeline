@@ -96,9 +96,16 @@ export function fileToJpegBlob(file, quality = 0.92) {
   });
 }
 
-export const imgUrl = (id, { preview = false, base = false, original = false, v } = {}) => {
+// long edge the viewer needs on this screen (server snaps to 1280/1920/2560)
+export const displayWidth = () => {
+  const px = Math.max(window.innerWidth, window.innerHeight) * (window.devicePixelRatio || 1);
+  return px <= 1280 ? 1280 : px <= 1920 ? 1920 : 2560;
+};
+
+export const imgUrl = (id, { preview = false, base = false, original = false, v, w } = {}) => {
   const q = new URLSearchParams();
   if (v != null) q.set("t", v);
+  if (w) q.set("w", w);                  // screen-sized copy (fast); omit for full resolution
   if (base) q.set("src", "base");        // full-frame image in developed orientation (crop editor)
   else if (original) q.set("src", "original");  // full-res render of the untouched RAW
   else if (preview) q.set("src", "preview");

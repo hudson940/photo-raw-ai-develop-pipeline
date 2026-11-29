@@ -567,6 +567,35 @@ def _thumb_path(row) -> Path | None:
     return thumb
 
 
+_DISPLAY_TIERS = (1280, 1920, 2560)
+_DISPLAY_LOCK = threading.Lock()
+
+
+def _display_image(row, src: Path, which: str, w: int) -> Path:
+    """A screen-sized copy of `src` (long edge = the nearest tier >= w) for the viewer:
+    a 26 MP render is 4-7 MB and slow to fetch and decode on every arrow press; the
+    2560 px copy is ~0.5 MB. Cached on disk, rebuilt when the source is newer."""
+    tier = next((t for t in _DISPLAY_TIERS if t >= w), _DISPLAY_TIERS[-1])
+    ddir = CONFIG.root / "cache" / "display"
+    ddir.mkdir(parents=True, exist_ok=True)
+    out = ddir / f"{row['id']}_{which or 'dev'}_{tier}.jpg"
+    if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
+        return out
+    with _DISPLAY_LOCK:
+        if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
+            return out
+        with Image.open(src) as im:
+            if max(im.size) <= tier:
+                return src
+            im.draft("RGB", (tier, tier))          # JPEG: decode at reduced scale (fast)
+            im = ImageOps.exif_transpose(im)
+            im.thumbnail((tier, tier), Image.LANCZOS)
+            tmp = out.with_suffix(".tmp.jpg")
+            im.convert("RGB").save(tmp, "JPEG", quality=86, optimize=True, progressive=True)
+            tmp.replace(out)
+    return out
+
+
 def _list_photos(conn, owner: str | None = None) -> list[dict]:
     """List photos, optionally scoped to a single owner (editor multi-tenancy).
     owner=None means no filter (super admin / auth disabled)."""
@@ -694,7 +723,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "max-age=31536000, immutable" if cache else "no-store")
+        # cache="private": per-user photos (browser cache only, never a shared CDN/proxy cache);
+        # cache=True: public static assets
+        self.send_header("Cache-Control", "private, max-age=31536000, immutable" if cache == "private"
+                         else "max-age=31536000, immutable" if cache else "no-store")
         self._emit_extra()
         self.end_headers()
         self.wfile.write(data)
@@ -855,7 +887,7 @@ class Handler(BaseHTTPRequestHandler):
         if thumb is None:
             return self._error(404, "no image for this photo yet")
         # URL carries ?v=<mtime>, so the content is immutable per URL
-        return self._file(thumb, "image/jpeg", cache="v" in parse_qs(url.query))
+        return self._file(thumb, "image/jpeg", cache="private" if "v" in parse_qs(url.query) else False)
 
     def _serve_img(self, photo_id: int, url) -> None:
         row = _photo_row(self._conn(), photo_id)
@@ -870,7 +902,15 @@ class Handler(BaseHTTPRequestHandler):
             src = _image_source(row, prefer_preview=which == "preview")
         if src is None:
             return self._error(404, "no image for this photo yet")
-        return self._file(src, "image/jpeg")
+        q = parse_qs(url.query)
+        try:
+            w = int(q.get("w", ["0"])[0])
+        except ValueError:
+            w = 0
+        if w > 0 and which != "base":            # the crop editor needs the real pixels
+            src = _display_image(row, src, which, w)
+        # a versioned URL (?t=<mtime>) never changes content: let the browser keep it
+        return self._file(src, "image/jpeg", cache="private" if "t" in q else False)
 
     def _serve_download(self, row, url) -> None:
         """Serve a photo's deliverable (developed render or original) as an attachment."""

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "../ctx.js";
-import { api, SHARE, imgUrl, thumbUrl } from "../api.js";
+import { api, SHARE, imgUrl, thumbUrl, displayWidth } from "../api.js";
 import { visibleFilter, sortComparator } from "./Header.jsx";
 import CropEditor from "./CropEditor.jsx";
 import EraseEditor from "./EraseEditor.jsx";
@@ -38,6 +38,25 @@ export default function Lightbox() {
     setMode("view"); setZoom({ scale: 1, tx: 0, ty: 0 });
     app.setLightbox(vis[n].id);
   }, [vis, app]);
+
+  // screen-sized image while browsing; full resolution only once the user zooms in
+  const dispW = useMemo(() => displayWidth(), []);
+  const viewSrc = (x, orig, full) => orig
+    ? imgUrl(x.id, { original: true, v: x.output_mtime, w: full ? undefined : dispW })
+    : imgUrl(x.id, { v: x.output_mtime, w: full ? undefined : dispW });
+  // preload the neighbours so the arrows / swipe show the next photo instantly
+  useEffect(() => {
+    const i = vis.findIndex((x) => x.id === app.lightbox);
+    if (i < 0) return;
+    for (const d of [1, -1, 2]) {
+      const x = vis[(i + d + vis.length) % vis.length];
+      if (x && (x.has_output || x.has_preview)) {
+        const im = new Image();
+        im.decoding = "async";
+        im.src = viewSrc(x, (x.deliver || "developed") === "original", false);
+      }
+    }
+  }, [app.lightbox, vis]);
 
   // reflect each photo's delivery choice: show the original when it's the chosen version
   useEffect(() => { setViewOriginal((p?.deliver || "developed") === "original"); }, [p?.id, p?.deliver]);
@@ -237,7 +256,7 @@ export default function Lightbox() {
           onWheel={onWheel} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
           onDoubleClick={(e) => (zoom.scale > 1 ? resetZoom() : zoomAt(2.5, e.clientX, e.clientY))}>
           <img ref={imgRef} alt="" draggable={false}
-            src={preview && !viewOriginal ? preview : viewOriginal ? imgUrl(p.id, { original: true }) : imgUrl(p.id, { v: p.output_mtime })}
+            src={preview && !viewOriginal ? preview : viewSrc(p, viewOriginal, zoom.scale > 1)}
             style={{ transform: `translate(${zoom.tx}px,${zoom.ty}px) scale(${zoom.scale})` }} />
           {viewOriginal && mode === "view" && <span className="stage-tag">Original</span>}
           {preview && !viewOriginal && mode === "view" && <span className="stage-tag">Live preview — Render to apply</span>}
